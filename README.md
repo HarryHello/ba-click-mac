@@ -272,9 +272,9 @@ Every runtime setting touches the same places — keep them in sync:
   
   **事件**——`NSEvent.addGlobalMonitorForEvents` 全局监听点击/移动。应用**绝不能**变成前台，否则全局监听会收不到事件（我们只用 `orderFrontRegardless()`，绝不 `activate`）。
 
-- **Theme color** — Choose a preset or open the macOS color picker with the color well. The first preset restores classic blue. The renderer adjusts the disk, ring and shard keyframes relative to the chosen theme in OKLCH, preserving white flashes. The dots preview the first four extra pointers. Assignments last until quit, including across displays. Turning off automatic colors keeps separate paths.
+- **Theme color** — Choose a preset or click **Wheel** to open the macOS color wheel next to the panel. The first preset restores classic blue. The renderer adjusts the disk, ring and shard keyframes relative to the chosen theme in OKLCH, preserving white flashes. The dots preview the first four extra pointers. Assignments last until quit, including across displays. Turning off automatic colors keeps separate paths.
 
-  **主题色**——点击预设色，或点击最右侧色块打开 macOS 取色器。第一枚色块可恢复原版蓝色。圆盘、光环和碎片根据主题色在 OKLCH 色彩空间中调整关键帧，保留初始白色闪光。系统光标使用主题色，其他来源按首次触发特效的顺序分配颜色，右侧圆点预览前四种。跨屏和停顿后仍保留分配顺序，退出后重新分配。关闭自动配色仍会分别绘制各条轨迹。
+  **主题色**——点击预设色，或点击右侧的「色轮」按钮，在面板旁打开 macOS 系统色轮。第一枚色块可恢复原版蓝色。圆盘、光环和碎片根据主题色在 OKLCH 色彩空间中调整关键帧，保留初始白色闪光。系统光标使用主题色，其他来源按首次触发特效的顺序分配颜色，右侧圆点预览前四种。跨屏和停顿后仍保留分配顺序，退出后重新分配。关闭自动配色仍会分别绘制各条轨迹。
 
 - **Multiple pointers** — Each Quartz source PID and state ID pair has its own trail and shard spacing. To check an automation tool, quit any running copy, run `BA_DEBUG_POINTERS=1 ./run.sh`, then alternate manual and automated movement. Compare the `pid` and `state` fields for motion events. Matching pairs share a trail. A cursor drawn without mouse events cannot be tracked.
 

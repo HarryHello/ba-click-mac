@@ -56,6 +56,7 @@ enum L10n {
             "Pause all effects while on battery power to keep the drain near zero"
         ),
 
+        "colorWheel": ("色轮", "Wheel"),
         "themeColor": ("主题色", "Theme Color"),
         "classicBlue": ("恢复默认蓝色", "Restore Classic Blue"),
         "automaticPointerColors": ("为其他光标自动配色", "Auto-color Other Pointers"),
@@ -145,6 +146,7 @@ enum L10n {
         "resetToDefaults": "デフォルトに戻す",
         "resetConfirm": "すべてのエフェクト設定をデフォルトに戻しますか?",
         "cancel": "キャンセル",
+        "colorWheel": "色相環",
         "themeColor": "テーマカラー",
         "classicBlue": "標準の青に戻す",
         "automaticPointerColors": "他のポインタに自動で色を割り当てる",

@@ -14,14 +14,7 @@ extension ThemeColor {
 
 struct ThemeControls: View {
     @ObservedObject var store: SettingsStore
-
-    private var selection: Binding<Color> {
-        Binding(get: { store.model.themeColor.color }, set: { value in
-            if let theme = ThemeColor(value), theme != store.model.themeColor {
-                store.binding(\.themeColor).wrappedValue = theme
-            }
-        })
-    }
+    let showColorWheel: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -45,9 +38,18 @@ struct ThemeControls: View {
                 .accessibilityLabel(preset == .classic ? L10n.t("classicBlue") : preset.hex)
                 .help(preset == .classic ? L10n.t("classicBlue") : preset.hex)
             }
-            ColorPicker(L10n.t("themeColor"), selection: selection, supportsOpacity: false)
-                .labelsHidden()
-                .help(store.model.themeColor.hex)
+            Button(action: showColorWheel) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(store.model.themeColor.color)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.45)))
+                        .frame(width: 13, height: 13)
+                    Text(L10n.t("colorWheel"))
+                }
+            }
+            .controlSize(.small)
+            .help(store.model.themeColor.hex)
+            .accessibilityIdentifier("themeColorWheel")
         }
         HStack {
             Toggle(L10n.t("automaticPointerColors"), isOn: store.binding(\.automaticPointerColors))

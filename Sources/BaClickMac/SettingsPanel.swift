@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsPanelView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var updates: UpdateManager
+    let showColorWheel: () -> Void
     @State private var confirmReset = false
 
     var body: some View {
@@ -49,7 +50,7 @@ struct SettingsPanelView: View {
 
             Divider()
 
-            ThemeControls(store: store)
+            ThemeControls(store: store, showColorWheel: showColorWheel)
 
             Divider()
 
@@ -140,6 +141,14 @@ struct SettingsPanelView: View {
         .padding(.bottom, 16)
         .padding(.top, 30) // clear the native traffic lights (fullSizeContentView)
         .frame(width: 360)
+        .onChange(of: store.model.themeColor) { _, theme in
+            // Keep an open wheel in sync with presets and Reset to Defaults.
+            guard NSColorPanel.sharedColorPanelExists else { return }
+            let picker = NSColorPanel.shared
+            if picker.isVisible, ThemeColor(Color(nsColor: picker.color)) != theme {
+                picker.color = NSColor(theme.color)
+            }
+        }
     }
 
     private var updateBusy: Bool {
@@ -189,7 +198,7 @@ struct SettingsPanelView: View {
 /// itself stays transparent so the glass blur shows through. The panel is
 /// non-activating, so the app never becomes frontmost and the global mouse
 /// monitor keeps feeding the overlay while the panel is used.
-final class SettingsPanelController: NSObject {
+final class SettingsPanelController: NSObject, NSWindowDelegate {
     /// Panel window level: below the effect overlay (`NSWindow.Level.floating`)
     /// so effects render on top, but above normal app windows (level 0).
     /// normal = 0, floating = 3.
@@ -206,7 +215,9 @@ final class SettingsPanelController: NSObject {
         self.updates = updateManager
         super.init()
 
-        let content = SettingsPanelView(store: store, updates: updateManager)
+        let content = SettingsPanelView(store: store, updates: updateManager) { [weak self] in
+            self?.showColorWheel()
+        }
         let fullPanel = NSHostingView(rootView: content)
         let contentFitting = fullPanel.fittingSize
         let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 12
@@ -268,6 +279,7 @@ final class SettingsPanelController: NSObject {
             root = container
         }
 
+        panel.delegate = self
         panel.contentView = root
         self.panel = panel
     }
@@ -320,7 +332,51 @@ final class SettingsPanelController: NSObject {
         }
     }
 
+    // The default color well relies on an active app. Our panel deliberately
+    // stays nonactivating, so order the shared picker explicitly on its screen.
+    private func showColorWheel() {
+        guard let panel else { return }
+        let picker = NSColorPanel.shared
+        picker.hidesOnDeactivate = false
+        picker.level = .floating
+        picker.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        picker.showsAlpha = false
+        picker.isContinuous = true
+        picker.mode = .wheel
+        picker.color = NSColor(store.model.themeColor.color)
+        picker.setTarget(self)
+        picker.setAction(#selector(colorChanged(_:)))
+
+        if let bounds = panel.screen?.visibleFrame {
+            let size = picker.frame.size
+            let left = panel.frame.minX - size.width - 8
+            let x = left >= bounds.minX ? left : panel.frame.maxX + 8
+            let y = panel.frame.midY + size.height / 2
+            picker.setFrameTopLeftPoint(NSPoint(
+                x: max(bounds.minX, min(x, bounds.maxX - size.width)),
+                y: min(bounds.maxY, max(y, bounds.minY + size.height))
+            ))
+        }
+        picker.orderFrontRegardless()
+    }
+
+    @objc private func colorChanged(_ picker: NSColorPanel) {
+        guard let theme = ThemeColor(Color(nsColor: picker.color)),
+              theme != store.model.themeColor else { return }
+        store.binding(\.themeColor).wrappedValue = theme
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        hideColorWheel()
+    }
+
+    private func hideColorWheel() {
+        guard NSColorPanel.sharedColorPanelExists else { return }
+        NSColorPanel.shared.orderOut(nil)
+    }
+
     func close() {
+        hideColorWheel()
         panel?.orderOut(nil)
     }
 }
