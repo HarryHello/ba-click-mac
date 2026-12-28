@@ -4,6 +4,13 @@ All notable changes to **BA Click** — the native macOS (Swift + Metal) version
 
 ---
 
+## [1.1.0-beta8] — 测试版
+
+### 重构
+- 将多屏窗口管理、全屏检测、渲染循环、性能诊断和菜单栏从 AppDelegate 中分离。
+- 将 Metal 资源加载、粒子顶点生成、粒子绘制和辉光处理从 Renderer 中分离。保留 beta7 的默认配色与特效参数。
+- 增加帧调度、全屏窗口识别、粒子顶点复用和多光标配色的回归测试。
+
 ## [1.1.0-beta7] — 测试版
 
 ### 新增

@@ -258,9 +258,9 @@ Every runtime setting touches the same places — keep them in sync:
 2. **Panel control** (`Sources/BaClickMac/SettingsPanel.swift`): bind it via
    `store.binding(\\.field)` (or `clickScaleBinding()` for the unified size
    slider).
-3. **Apply it**: the renderer reads `settings.field` (synced by
-   `Renderer.applySettings`); panel-gating logic (e.g. trail mode) lives in
-   `AppDelegate`.
+3. **Apply it** through `Renderer.applySettings` for visual changes.
+   `MouseInput.effect(for:)` decides which events produce effects, and
+   `RenderLoop` handles power, fullscreen visibility and frame timing.
 4. **L10n** (`Sources/BaClickMac/L10n.swift`): add a `"key": (zh, en)` entry if
    the label is user-facing, plus its Japanese translation in the `ja` table —
    the completeness test fails if a key is missing.
@@ -342,13 +342,23 @@ Every runtime setting touches the same places — keep them in sync:
 ```
 Sources/BaClickMac/
   main.swift                 App entry, NSApplication + delegate
-  AppDelegate.swift          Per-display NSPanel overlays, vsync render loop,
-                             mouse-event routing, fullscreen handling, watchdog, HUD
+  AppDelegate.swift          App lifecycle, settings wiring and pointer input
+  StatusMenuController.swift Menu bar actions and localized labels
+  DisplayObserver.swift      Screen, Space and foreground app notifications
+  OverlayManager.swift       Per-display panels, routing and topmost mode
+  FullscreenDetector.swift   Frontmost window and display bounds matching
+  RenderLoop.swift           Display link, input sampling and per-display draws
+  RenderTiming.swift         Stall detection and adaptive glow resolution
+  RenderDiagnostics.swift    Optional frame counters and status overlay
   TransparentMTKView.swift   Non-opaque MTKView
   MouseMonitor.swift         Local and global mouse events in screen coordinates
   ScreenGeometry.swift       Global→overlay coordinate conversion + display routing
   ParticleSystem.swift       Click particles + trail simulation
-  Renderer.swift             Metal pipelines, geometry building, bloom pyramid
+  Renderer.swift             Per-display Metal frame submission and completion
+  RenderResources.swift      Pipeline, sampler and texture creation
+  ParticleGeometry.swift     CPU vertex generation and palette selection
+  ParticlePass.swift         Vertex buffers and particle draw calls
+  BloomPass.swift            HDR scene, bloom pyramid and composite
   Shaders.swift              Metal Shader Language source (runtime compiled)
   EffectPalette.swift        Theme keyframes, pointer color order and palette cache
   ThemeControls.swift        Native color picker, presets and pointer color previews
@@ -383,7 +393,8 @@ tools/
   make-dmg-background.sh     Regenerate the DMG background (from ../room_night.png)
 Tests/
   main.swift                 Unit tests: BAEval / ParticleSystem / FXSettings / L10n /
-                             ScreenGeometry / DrawPacer / UpdateManager / SingleInstance
+                             UpdateManager / SingleInstance
+  RenderingTests.swift       Screen routing, fullscreen, frame timing and geometry
 .github/workflows/build.yml  CI: build + unit tests on macOS
 build.sh                     Build binary, --app for the .app bundle, --release for DMGs
 build-app.sh                 Wrapper for ./build.sh --app

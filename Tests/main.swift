@@ -509,87 +509,6 @@ func testUpdateHelperScript() {
     expect(script.contains("SELF=\"$7\""), "helper: reads self-path argument")
 }
 
-// MARK: - DrawPacer adaptive pacing
-
-func testDrawPacer() {
-    let budget = 1.0 / 240.0
-
-    // Healthy pacing: ticks exactly on budget -> always draws, no degrade.
-    var pacer = DrawPacer()
-    var t = 0.0
-    for _ in 0..<60 {
-        t += budget
-        expect(pacer.shouldDraw(at: t, budget: budget), "pacer: healthy ticks always draw")
-    }
-    expect(!pacer.degraded, "pacer: healthy pacing never degrades")
-
-    // Sustained 4x-over-budget ticks -> degrade to every-second-tick draws.
-    t = 0
-    pacer = DrawPacer()
-    var sawSkip = false
-    for _ in 0..<40 {
-        t += budget * 4
-        if !pacer.shouldDraw(at: t, budget: budget) { sawSkip = true }
-    }
-    expect(sawSkip, "pacer: sustained over-budget ticks skip draws")
-    expect(pacer.degraded, "pacer: degrades under sustained contention")
-
-    // Contention ends (ticks back to budget): degraded mode alternates
-    // draw/skip at first, then 3 good draw deltas restore full rate, which
-    // then holds — regardless of the parity when recovery happened.
-    var recovered = false
-    var allDrewAfterRecovery = true
-    for _ in 0..<40 {
-        t += budget
-        let drew = pacer.shouldDraw(at: t, budget: budget)
-        if !pacer.degraded { recovered = true }
-        if recovered { allDrewAfterRecovery = allDrewAfterRecovery && drew }
-    }
-    expect(recovered, "pacer: recovers once contention stops")
-    expect(allDrewAfterRecovery, "pacer: stays full rate after recovery")
-
-    // A huge tick gap (idle stop / sleep) is a restart, not contention:
-    // the EMA resets so no false degrade follows.
-    pacer = DrawPacer()
-    t = 0
-    for _ in 0..<30 {
-        t += budget * 4
-        _ = pacer.shouldDraw(at: t, budget: budget)
-    }
-    expect(pacer.degraded, "pacer: degraded before the restart gap")
-    t += 1.0
-    _ = pacer.shouldDraw(at: t, budget: budget)
-    t += budget
-    _ = pacer.shouldDraw(at: t, budget: budget)
-    expect(abs(pacer.ema - budget) < 1e-9, "pacer: EMA reset by the restart gap")
-}
-
-// MARK: - ScreenGeometry routing (multi-display)
-
-func testScreenGeometryRouting() {
-    // Two 1920x1080 displays side by side; the left one is "main" (origin 0),
-    // so the right display's global frame starts at x=1920.
-    let left = NSRect(x: 0, y: 0, width: 1920, height: 1080)
-    let right = NSRect(x: 1920, y: 0, width: 1920, height: 1080)
-    let frames = [left, right]
-
-    expect(ScreenGeometry.frameIndex(for: NSPoint(x: 100, y: 100), in: frames) == 0, "routing: point on left display")
-    expect(ScreenGeometry.frameIndex(for: NSPoint(x: 2000, y: 500), in: frames) == 1, "routing: point on right display")
-    // Edges are inclusive, so a point exactly on a shared edge belongs to
-    // the first containing frame — imperceptible either way.
-    expect(ScreenGeometry.frameIndex(for: NSPoint(x: 1920, y: 0), in: frames) == 0, "routing: shared edge belongs to the first containing frame")
-    // No frame contains the point -> nearest display wins.
-    expect(ScreenGeometry.frameIndex(for: NSPoint(x: 3900, y: 500), in: frames) == 1, "routing: nearest display on miss (right)")
-    expect(ScreenGeometry.frameIndex(for: NSPoint(x: -50, y: 500), in: frames) == 0, "routing: nearest display on miss (left)")
-    expect(ScreenGeometry.frameIndex(for: NSPoint(x: 1, y: 1), in: []) == nil, "routing: no screens at all")
-
-    // Local conversion subtracts the display origin — under the old
-    // single-overlay math, secondary-display clicks stayed offset by the
-    // main screen's frame.
-    let local = ScreenGeometry.shared.convert(NSPoint(x: 2000, y: 500), in: right)
-    expect(local.x == 80 && local.y == 500, "routing: local point subtracts the display origin")
-}
-
 // MARK: - SingleInstance lock (filesystem)
 
 func testSingleInstanceLock() {
@@ -804,44 +723,6 @@ func testFXSettings() {
     expect(FXSettings.persistURL() == expectedCwdURL, "persistURL prefers existing cwd file")
 }
 
-func testDisplayFrames() {
-    var left = DisplayFrameState()
-    var right = DisplayFrameState()
-    expect(left.action(active: false, paced: true) == .idle && !left.needsTick, "clean screen sleeps")
-    expect(left.action(active: true, paced: true) == .draw, "active display draws")
-    left.submit(hasContent: true)
-    expect(left.action(active: false, paced: true) == .wait && left.needsTick, "disable during GPU work keeps ticking")
-    left.complete(success: true)
-    expect(left.action(active: true, paced: false) == .wait, "pacer skip never triggers a second draw")
-    right.submit(hasContent: true)
-    right.complete(success: true)
-    expect(left.action(active: false, paced: false) == .clear && right.action(active: true, paced: false) == .wait,
-           "only the expired screen needs a blank frame")
-    left.submit(hasContent: false)
-    expect(left.needsTick && left.action(active: false, paced: true) == .wait, "wait for erase completion")
-    left.complete(success: false)
-    expect(left.action(active: false, paced: true) == .clear, "failed erase retries")
-    left.submit(hasContent: false)
-    left.complete(success: true)
-    expect(!left.needsTick && right.needsTick, "screens sleep independently")
-    right.submit(hasContent: false)
-    right.complete(success: true)
-    expect(!right.needsTick, "natural expiry can finish with an already blank frame")
-
-    let small = CGRect(x: -1280, y: 100, width: 1280, height: 800)
-    expect(!ScreenGeometry.isFullscreen(CGRect(x: 0, y: 0, width: 1500, height: 900), on: small),
-           "a large window on another display does not hide effects")
-    expect(ScreenGeometry.isFullscreen(small, on: small), "negative display origins work")
-    var settings = FXSettings()
-    for value: Float in [0, 0.5, 1, 2] {
-        settings.clickBrightness = value
-        expect(approx(Renderer.clickEmission(settings, sceneTarget: true), value * settings.clickBloomStrength),
-               "HDR click brightness scales through zero")
-        expect(approx(Renderer.clickEmission(settings, sceneTarget: false), max(value, 1)),
-               "visible core stays colored at low brightness")
-    }
-}
-
 func testPartialPointerSettings() {
     let json = ##"""
     {"pointerColors":{"1":"#ABCDEF","2":"bad","3":42,"-1":"#FF0000","0":"#112233","999999":"#123456","4":"#112233"},
@@ -897,6 +778,9 @@ func testDownloadStaging() throws {
 }
 
 testDisplayFrames()
+testRenderTiming()
+testFullscreenDetector()
+testParticleGeometry()
 testPartialPointerSettings()
 try testDownloadStaging()
 

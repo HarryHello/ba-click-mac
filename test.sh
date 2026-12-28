@@ -12,7 +12,7 @@ SRCS=$(ls Sources/BaClickMac/*.swift | grep -v '/main\.swift$')
 swiftc "$@" \
   -module-cache-path .build/module-cache \
   -o .build/baclick-tests \
-  $SRCS Tests/main.swift \
+  $SRCS Tests/*.swift \
   -framework AppKit \
   -framework Metal \
   -framework MetalKit \
