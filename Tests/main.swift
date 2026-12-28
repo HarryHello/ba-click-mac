@@ -186,6 +186,34 @@ func testMouseInput() {
     expect(right.effect(for: settings) == nil && middle.effect(for: settings) == nil, "button toggles respected")
 }
 
+func testLocalMouseMonitor() {
+    // Dispatch only inside this process. The panel is never shown.
+    let app = NSApplication.shared
+    let panel = NSPanel(contentRect: NSRect(x: 40, y: 80, width: 200, height: 160),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+    panel.acceptsMouseMovedEvents = true
+    let point = NSPoint(x: 55, y: 35)
+    let types: [NSEvent.EventType] = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .mouseMoved]
+    var inputs: [MouseInput] = []
+    var monitor: MouseMonitor? = MouseMonitor()
+    monitor?.start { inputs.append($0) }
+    func send(_ type: NSEvent.EventType) {
+        let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: panel.windowNumber, context: nil,
+                                       eventNumber: 1, clickCount: 1, pressure: 1)!
+        app.sendEvent(event)
+    }
+    types.forEach(send)
+    expect(inputs.map(\.type) == [.leftMouseDown, .leftMouseDragged, .mouseMoved],
+           "panel receives one preview per click, drag and move")
+    expect(inputs.allSatisfy { $0.origin == .local && $0.point == panel.convertPoint(toScreen: point) },
+           "panel previews carry local origin and screen coordinates")
+    monitor = nil
+    send(.mouseMoved)
+    expect(inputs.count == 3, "dropping monitor ends local previews")
+}
+
 // MARK: - Theme colors and pointer assignment
 
 func testEffectPalettes() {
@@ -711,6 +739,7 @@ testParticleSystem()
 testTrailAnchorStale()
 testIndependentTrails()
 testMouseInput()
+testLocalMouseMonitor()
 testEffectPalettes()
 testPointerColors()
 testThemeSettings()

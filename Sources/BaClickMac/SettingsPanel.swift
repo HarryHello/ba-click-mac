@@ -195,9 +195,8 @@ struct SettingsPanelView: View {
 /// Hosts the SwiftUI panel in a titled NSPanel with a frosted-glass body.
 /// `titlebarAppearsTransparent` + `fullSizeContentView` keep the native
 /// traffic lights (red/yellow/green) and title-bar dragging while the window
-/// itself stays transparent so the glass blur shows through. The panel is
-/// non-activating, so the app never becomes frontmost and the global mouse
-/// monitor keeps feeding the overlay while the panel is used.
+/// itself stays transparent so the glass blur shows through. The settings
+/// panel is nonactivating, but the system color picker can activate the app.
 final class SettingsPanelController: NSObject, NSWindowDelegate {
     /// Panel window level: below the effect overlay (`NSWindow.Level.floating`)
     /// so effects render on top, but above normal app windows (level 0).
@@ -247,6 +246,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.isFloatingPanel = false
         panel.becomesKeyOnlyIfNeeded = true
+        panel.acceptsMouseMovedEvents = true
         panel.hidesOnDeactivate = false
         panel.level = Self.panelWindowLevel
         panel.collectionBehavior = [.moveToActiveSpace]
@@ -338,7 +338,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         guard let panel else { return }
         let picker = NSColorPanel.shared
         picker.hidesOnDeactivate = false
-        picker.level = .floating
+        picker.acceptsMouseMovedEvents = true
+        picker.level = Self.panelWindowLevel
         picker.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         picker.showsAlpha = false
         picker.isContinuous = true

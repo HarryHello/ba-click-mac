@@ -10,12 +10,15 @@ struct PointerSource: Hashable {
 }
 
 struct MouseInput {
+    enum Origin { case global, local }
+    let origin: Origin
     let source: PointerSource
     let point: NSPoint
     let type: NSEvent.EventType
     private let isMiddleButton: Bool
 
-    init(_ event: NSEvent) {
+    init(_ event: NSEvent, origin: Origin = .global) {
+        self.origin = origin
         type = event.type
         isMiddleButton = (type == .otherMouseDown || type == .otherMouseDragged) && event.buttonNumber == 2
         if let cg = event.cgEvent {
@@ -46,24 +49,24 @@ struct MouseInput {
     }
 }
 
-/// Observe global events while keeping the overlays click-through.
+/// AppKit's global monitor excludes events delivered to our own panels.
 final class MouseMonitor {
-    private var monitor: Any?
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
     private let debugSources = ProcessInfo.processInfo.environment["BA_DEBUG_POINTERS"] == "1"
     private var lastSource: PointerSource?
     private var lastType: NSEvent.EventType?
 
     func start(handler: @escaping (MouseInput) -> Void) {
-        monitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [
-                .leftMouseDown, .leftMouseDragged,
-                .rightMouseDown, .rightMouseDragged,
-                .otherMouseDown, .otherMouseDragged,
-                .mouseMoved
-            ]
-        ) { [weak self] event in
+        let mask: NSEvent.EventTypeMask = [
+            .leftMouseDown, .leftMouseDragged,
+            .rightMouseDown, .rightMouseDragged,
+            .otherMouseDown, .otherMouseDragged,
+            .mouseMoved
+        ]
+        let observe = { [weak self] (event: NSEvent, origin: MouseInput.Origin) in
             guard let self else { return }
-            let input = MouseInput(event)
+            let input = MouseInput(event, origin: origin)
             if self.debugSources, self.lastSource != input.source || self.lastType != input.type {
                 self.lastType = input.type
                 self.lastSource = input.source
@@ -71,11 +74,17 @@ final class MouseMonitor {
             }
             handler(input)
         }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { event in
+            observe(event, .global)
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            observe(event, .local)
+            return event
+        }
     }
 
     deinit {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-        }
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
     }
 }

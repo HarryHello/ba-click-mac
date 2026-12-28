@@ -156,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // This overlay is never the frontmost app, so App Nap would throttle
+        // This overlay usually runs in the background, so App Nap could throttle
         // its timers/rendering randomly. Assert an activity so clicks are
         // always processed and frames always drawn.
         activityToken = ProcessInfo.processInfo.beginActivity(
@@ -248,7 +248,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let slot = self.pointerColors.slot(for: input.source)
             switch effect {
             case .click:
-                self.addClick(at: input.point, slot: slot)
+                // Keep color previews out of the user's click statistics.
+                self.addClick(at: input.point, slot: slot, count: input.origin == .global)
             case .trail:
                 // Coalesce high-rate motion per source, never across cursors.
                 self.pendingMoves[input.source] = (input.point, slot)
@@ -270,11 +271,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             RunLoop.main.add(loop, forMode: .common)
             clickLoopTimer = loop
         }
-
-        // NOTE: do NOT call NSApp.activate(...) here. If our app becomes
-        // frontmost, AppKit's global mouse monitor stops receiving clicks from
-        // our own app and the effect appears dead until the user focuses
-        // another application.
     }
 
     private func makeOverlays(device: MTLDevice) -> [Overlay] {
@@ -342,8 +338,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Feed a click (global point) to the overlay that owns that display.
-    private func addClick(at globalPoint: NSPoint, slot: Int = 0) {
-        store.registerClick()
+    private func addClick(at globalPoint: NSPoint, slot: Int = 0, count: Bool = true) {
+        if count { store.registerClick() }
         guard let routed = overlay(containing: globalPoint) else { return }
         routed.overlay.renderer.particleSystem.addClick(at: routed.localPoint, slot: slot)
     }

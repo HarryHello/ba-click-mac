@@ -4,9 +4,9 @@
 >
 > **碧蓝档案点击特效 + 鼠标光迹** 的原生 macOS 版本，使用 **Swift + Metal** 实现，特效来源于 [ba-click-fx](https://github.com/CialloKing/ba-click-fx) 网页版。
 
-It creates transparent, borderless, **click-through** overlays covering all attached screens. Global mouse events are observed with AppKit's global event monitor and routed to the overlay for the display under the cursor; Metal renders particles/trail with the **original game textures** (`Circle_01` / `Ring3` / `Triangle_02_1` / `Trail_03`) extracted from `ba-click-fx`, plus a ported **MXFinalBloom** glow.
+It creates transparent, borderless, **click-through** overlays covering all attached screens. AppKit’s local and global event monitors route mouse input to the overlay on the display under the cursor. Metal renders particles/trail with the **original game textures** (`Circle_01` / `Ring3` / `Triangle_02_1` / `Trail_03`) extracted from `ba-click-fx`, plus a ported **MXFinalBloom** glow.
 
-它为所有已连接屏幕创建透明、无边框、**可点击穿透**的覆盖层。全局鼠标事件通过 AppKit 的全局事件监听器收集，并按光标所在显示器分发给对应覆盖层；Metal 使用从 `ba-click-fx` 解包出的**原始游戏贴图**（`Circle_01` / `Ring3` / `Triangle_02_1` / `Trail_03`）渲染粒子与光迹，并移植了 **MXFinalBloom** 辉光。
+它为所有已连接屏幕创建透明、无边框、**可点击穿透**的覆盖层。AppKit 的本地和全局事件监听器收集鼠标事件，并按光标所在显示器分发给对应覆盖层。Metal 使用从 `ba-click-fx` 解包出的**原始游戏贴图**（`Circle_01` / `Ring3` / `Triangle_02_1` / `Trail_03`）渲染粒子与光迹，并移植了 **MXFinalBloom** 辉光。
 
 ---
 
@@ -268,9 +268,9 @@ Every runtime setting touches the same places — keep them in sync:
   
   **闲置省电**——屏幕上没有内容时渲染循环自动停止；点击 / 移动鼠标 / 自动点击循环会唤醒它。`showInFullscreen=false` 时，全屏应用之上会隐藏覆盖层并完全停止渲染。
 
-- **Events** — `NSEvent.addGlobalMonitorForEvents` observes clicks/moves system-wide. The app must **never** become frontmost, or the global monitor stops receiving events (we use `orderFrontRegardless()`, never `activate`).
+- **Events** — The global monitor observes mouse input sent to other apps. A local monitor passes BA Click’s own events through unchanged and keeps previews running while the color picker has focus. Local clicks are excluded from click statistics.
   
-  **事件**——`NSEvent.addGlobalMonitorForEvents` 全局监听点击/移动。应用**绝不能**变成前台，否则全局监听会收不到事件（我们只用 `orderFrontRegardless()`，绝不 `activate`）。
+  **事件**——全局监听器接收发往其他应用的鼠标事件。本地监听器接收发往 BA Click 的事件并原样放行，取色器获得焦点后仍能预览光环和尾迹。应用内点击不计入点击统计。
 
 - **Theme color** — Choose a preset or click **Wheel** to open the macOS color wheel next to the panel. The first preset restores classic blue. The renderer adjusts the disk, ring and shard keyframes relative to the chosen theme in OKLCH, preserving white flashes. The dots preview the first four extra pointers. Assignments last until quit, including across displays. Turning off automatic colors keeps separate paths.
 
@@ -284,9 +284,9 @@ Every runtime setting touches the same places — keep them in sync:
   
   **渲染**——离屏 HDR 场景（`rgba16Float`）→ `MXFinalBloom` 金字塔（预过滤 → 降采样 → 升采样）→ 在锐利核心之上做叠加。屏幕无内容时完全跳过辉光。
 
-- **Management panel** — a SwiftUI panel in a **titled, non-activating NSPanel** with a **native Liquid Glass body** (`NSGlassEffectView`, macOS 26+; resolved via `NSClassFromString` so the code still builds against older SDKs). On older systems it falls back to a classic `NSVisualEffectView` (`.menu` material) glass. `titlebarAppearsTransparent` + `fullSizeContentView` keep the native traffic lights and title-bar dragging while the window stays transparent so the glass shows through. It becomes key for controls but never activates the app, so the global mouse monitor keeps feeding the overlay while you tune. It becomes key for controls but never activates the app, so the global mouse monitor keeps feeding the overlay while you tune. Clicking the menu bar icon shows a menu (快捷启停特效 / 打开管理面板 / 退出 BA Click). All changes apply to the renderer immediately and persist (debounced) to `settings.json`.
+- **Management panel** — a SwiftUI panel in a **titled, non-activating NSPanel** with a **native Liquid Glass body** (`NSGlassEffectView`, macOS 26+; resolved via `NSClassFromString` so the code still builds against older SDKs). On older systems it falls back to a classic `NSVisualEffectView` (`.menu` material) glass. `titlebarAppearsTransparent` + `fullSizeContentView` keep the native traffic lights and title-bar dragging while the window stays transparent so the glass shows through. Both the settings panel and the system color picker sit below the effect overlay. Clicking the menu bar icon shows a menu (快捷启停特效 / 打开管理面板 / 退出 BA Click). All changes apply to the renderer immediately and persist (debounced) to `settings.json`.
   
-  **管理面板**——SwiftUI 面板，放在**带标题栏、非激活 NSPanel** 里，主体为**原生液态玻璃**（`NSGlassEffectView`，macOS 26+；用 `NSClassFromString` 运行时查找，旧 SDK 也能编译）。老系统自动回退经典 `NSVisualEffectView`（`.menu` 材质）玻璃。`titlebarAppearsTransparent` + `fullSizeContentView` 保留原生红绿灯与标题栏拖动，同时窗口透明让玻璃透出。控件可用但不激活应用，所以调参时全局鼠标监听仍在工作。点击菜单栏图标弹出菜单（快捷启停特效 / 打开管理面板 / 退出 BA Click）。所有改动即时生效并（防抖）持久化到 `settings.json`。
+  **管理面板**——SwiftUI 面板，放在**带标题栏、非激活 NSPanel** 里，主体为**原生液态玻璃**（`NSGlassEffectView`，macOS 26+；用 `NSClassFromString` 运行时查找，旧 SDK 也能编译）。老系统自动回退经典 `NSVisualEffectView`（`.menu` 材质）玻璃。`titlebarAppearsTransparent` + `fullSizeContentView` 保留原生红绿灯与标题栏拖动，同时窗口透明让玻璃透出。管理面板和系统取色器都位于特效覆盖层下方。点击菜单栏图标弹出菜单（快捷启停特效 / 打开管理面板 / 退出 BA Click）。所有改动即时生效并（防抖）持久化到 `settings.json`。
 
 - **Trail mode** — the "always show trail" toggle (始终显示尾迹) on: trail follows any mouse move. Off: trail only appears while a mouse button is held and dragging (left / right / middle all work).
   
@@ -385,9 +385,9 @@ Global mouse observation via `NSEvent.addGlobalMonitorForEvents` is generally al
   
   **启动即退出并打印 `FATAL:`**：Metal 设备 / Shader 编译 / 纹理加载失败——请从终端运行查看具体原因（`Resources/` 下资源必须存在且尺寸匹配）。
 
-- **No click response at all**: make sure the app is not frontmost (never `activate` it); the global mouse monitor only receives events while another app is active.
+- **No click response at all**: check the main effects switch and the AC power setting. Try a left click in the color picker and another in a different app to test both event monitors.
   
-  **点击完全无反应**：请确认应用不是前台（绝不 `activate`）；全局鼠标监听只在其他应用为前台时才能收到事件。
+  **点击完全无反应**：检查特效总开关和仅接通电源时启用的设置。可在取色器和其他应用中分别左击，检查两种事件监听是否都能触发特效。
 
 - **HUD shows nothing**: it is off by default — run with `BA_SHOW_HUD=1`.
   
