@@ -276,9 +276,9 @@ Every runtime setting touches the same places — keep them in sync:
 
   **主题色**——点击预设色，或点击右侧的「色轮」按钮，在面板旁打开 macOS 系统色轮。第一枚色块可恢复原版蓝色。圆盘、光环和碎片根据主题色在 OKLCH 色彩空间中调整关键帧，保留初始白色闪光。系统光标使用主题色，其他来源按首次触发特效的顺序分配颜色，右侧圆点预览前四种。跨屏和停顿后仍保留分配顺序，退出后重新分配。关闭自动配色仍会分别绘制各条轨迹。
 
-- **Multiple pointers** — Each Quartz source PID and state ID pair has its own trail and shard spacing. To check an automation tool, quit any running copy, run `BA_DEBUG_POINTERS=1 ./run.sh`, then alternate manual and automated movement. Compare the `pid` and `state` fields for motion events. Matching pairs share a trail. A cursor drawn without mouse events cannot be tracked.
+- **Multiple pointers** — Each Quartz source PID and state ID pair has its own trail and shard spacing. Button presses forwarded by BetterAndBetter use the system cursor theme and leave the extra colors available for other pointers. To check an automation tool, quit any running copy, run `BA_DEBUG_POINTERS=1 ./run.sh`, then alternate manual and automated movement. Compare the `pid` and `state` fields for motion events. Matching pairs share a trail. A cursor drawn without mouse events cannot be tracked.
 
-  **多光标**——每组 Quartz 来源 PID 和状态 ID 都有独立的尾迹和碎片间距。要验证 Skydive 等自动化工具，先退出正在运行的 BA Click，执行 `BA_DEBUG_POINTERS=1 ./run.sh`，再交替用手和工具移动光标。对比移动事件的 `pid` 和 `state`，任一字段不同就会分开绘制。两项都相同时仍会共用尾迹。纯视觉光标若没有对应的鼠标事件，就无法追踪。
+  **多光标**——每组 Quartz 来源 PID 和状态 ID 都有独立的尾迹和碎片间距。由 BetterAndBetter 转发的按键点击沿用系统光标主题色，不占用其他光标的配色。要验证 Skydive 等自动化工具，先退出正在运行的 BA Click，执行 `BA_DEBUG_POINTERS=1 ./run.sh`，再交替用手和工具移动光标。对比移动事件的 `pid` 和 `state`，任一字段不同就会分开绘制。两项都相同时仍会共用尾迹。纯视觉光标若没有对应的鼠标事件，就无法追踪。
 
 - **Rendering** — offscreen HDR scene (`rgba16Float`) → `MXFinalBloom` pyramid (prefilter → downsample → upsample) → additive composite over the sharp core. Bloom is skipped entirely when nothing is on screen.
   

@@ -134,7 +134,7 @@ struct PointerColors {
 
     mutating func slot(for source: PointerSource) -> Int {
         // Reserve the primary theme even if an automation tool moves first.
-        if source == .unknown || source == PointerSource(pid: 0, state: 1) { return 0 }
+        if source == .unknown || source == .system { return 0 }
         if let existing = slots[source] { return existing }
         let next = slots.count + 1
         slots[source] = next

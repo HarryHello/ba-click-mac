@@ -177,6 +177,22 @@ func testMouseInput() {
     expect(move.source != middle.source, "different source states can separate the same PID")
     expect(move.effect(for: settings) == .trail, "free motion draws by default")
     expect(middle.effect(for: settings) == .click, "middle click draws by default")
+    let forwarded = [input(.rightMouseDown, .right, pid: 101, state: 0),
+                     input(.otherMouseDown, .center, pid: 101, state: 0)]
+    var colors = PointerColors()
+    let bundleID: (pid_t) -> String? = { $0 == 101 ? "cn.better365.BetterAndBetter" : nil }
+    for event in forwarded {
+        expect(event.effect(for: settings) == .click &&
+               colors.slot(for: event.source.clickSource(bundleID: bundleID)) == 0,
+               "remapped right and middle clicks use the system theme")
+    }
+    expect(colors.slot(for: right.source.clickSource(bundleID: bundleID)) == 1,
+           "a separate pointer keeps the first alternate for its own right click")
+    let restarted = PointerSource(pid: 8701, state: 0)
+    expect(restarted.clickSource { _ in "cn.better365.BetterAndBetter" } == move.source,
+           "button remapping survives a process restart")
+    expect(restarted.clickSource { _ in "example.other" } == restarted,
+           "other apps with the same source state stay separate")
     settings.trailAlwaysVisible = false
     settings.rightClickEnabled = false
     settings.middleClickEnabled = false

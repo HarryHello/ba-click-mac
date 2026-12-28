@@ -245,14 +245,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, self.effectsAllowed,
                   let effect = input.effect(for: self.store.model) else { return }
             // Assign before coalescing. Dictionary iteration has no arrival order.
-            let slot = self.pointerColors.slot(for: input.source)
+            let source = effect == .click ? input.source.clickSource() : input.source
+            let slot = self.pointerColors.slot(for: source)
             switch effect {
             case .click:
                 // Keep color previews out of the user's click statistics.
                 self.addClick(at: input.point, slot: slot, count: input.origin == .global)
             case .trail:
                 // Coalesce high-rate motion per source, never across cursors.
-                self.pendingMoves[input.source] = (input.point, slot)
+                self.pendingMoves[source] = (input.point, slot)
             }
             self.startRenderTimer()
         }
