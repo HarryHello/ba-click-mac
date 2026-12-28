@@ -31,25 +31,29 @@ struct TrailPoint {
     var time: Double
 }
 
-/// Ports the web project's FX_Touch particle state more faithfully:
-/// click bursts contain rotating dissolve rings + disk; shards fly outward;
-/// a separate trail keeps the most recent cursor path.
+/// A trail owns both the ribbon path and the spacing of its emitted shards.
+final class CursorTrail {
+    var points: [TrailPoint]
+    var anchor: TrailPoint
+    var distanceSinceShard: Float = 0
+
+    init(_ first: TrailPoint) {
+        points = [first]
+        anchor = first
+    }
+}
+
 final class ParticleSystem {
     var bursts: [ClickBurst] = []
     var shards: [ShardParticle] = []
-    var trail: [TrailPoint] = []
+    private(set) var trails: [PointerSource: CursorTrail] = [:]
+    var trailPointCount: Int { trails.values.reduce(0) { $0 + $1.points.count } }
 
     private(set) var pendingClicks: [SIMD2<Float>] = []
     private var scale: Float = 1
     var ringScale: Float = 1
     var shardScale: Float = 1
     private var lastTime: Double = 0
-    private var lastTrailPoint: SIMD2<Float> = .zero
-    private var lastPointerPosition: SIMD2<Float>?
-    /// When `lastPointerPosition` was fed; anchors older than
-    /// `trailAnchorTimeout` are stale and must not spawn shards.
-    private var lastPointerTime: Double?
-    private var trailDistanceSinceShard: Float = 0
 
     func setViewportHeight(_ height: CGFloat) {
         scale = Float(max(height, 1)) / BAEffect.referenceHeight
@@ -59,33 +63,23 @@ final class ParticleSystem {
         pendingClicks.append(position)
     }
 
-    /// Trail anchors older than this are stale: with per-display routing the
-    /// cursor was being fed to ANOTHER display (or the loop was idle-stopped),
-    /// so the delta from such an anchor spans the whole absence and would
-    /// spawn a full garbage shard line (up to maxCount) in a single tick.
-    /// Matches the trail lifetime — a real segment is never this gapped.
-    static let trailAnchorTimeout: Double = 0.3
-
-    func addTrailPoint(at position: SIMD2<Float>) {
-        let now = CACurrentMediaTime()
-
-        if let previous = lastPointerPosition,
-           let anchorTime = lastPointerTime,
-           now - anchorTime <= Self.trailAnchorTimeout {
-            let delta = position - previous
-            let length = simd_length(delta)
-            if length > 0 {
-                spawnTrailShards(from: previous, to: position, distance: length)
-            }
+    func addTrailPoint(at position: SIMD2<Float>, source: PointerSource = .unknown,
+                       now: Double = CACurrentMediaTime()) {
+        let point = TrailPoint(position: position, time: now)
+        // A display can be idle without an update to expire its old anchor.
+        guard let trail = trails[source], now - trail.anchor.time < BAEffect.trail.lifetimeSec else {
+            trails[source] = CursorTrail(point)
+            return
         }
-        lastPointerPosition = position
-        lastPointerTime = now
 
-        let minDistance = BAEffect.trail.minVertexDistance * scale
-        if trail.isEmpty || simd_distance(lastTrailPoint, position) >= minDistance {
-            trail.append(TrailPoint(position: position, time: now))
-            lastTrailPoint = position
+        let length = simd_distance(trail.anchor.position, position)
+        if length > 0 {
+            spawnTrailShards(from: trail.anchor.position, to: position, distance: length, trail: trail)
         }
+        trail.anchor = point
+        if let last = trail.points.last,
+           simd_distance(last.position, position) < BAEffect.trail.minVertexDistance * scale { return }
+        trail.points.append(point)
     }
 
     func update(now: Double) {
@@ -110,13 +104,16 @@ final class ParticleSystem {
 
         bursts.removeAll { $0.ageMs >= Double(BAEffect.rings.lifetimeMs) }
         shards.removeAll { $0.ageMs >= $0.lifetimeMs }
-        trail.removeAll { now - $0.time >= BAEffect.trail.lifetimeSec }
+        for (source, trail) in trails {
+            trail.points.removeAll { now - $0.time >= BAEffect.trail.lifetimeSec }
+            if trail.points.isEmpty { trails.removeValue(forKey: source) }
+        }
 
         lastTime = now
     }
 
     func hasActiveParticles() -> Bool {
-        !bursts.isEmpty || !shards.isEmpty || !trail.isEmpty
+        !pendingClicks.isEmpty || !bursts.isEmpty || !shards.isEmpty || !trails.isEmpty
     }
 
     /// Immediately drop every particle/trail/queued click (used when the
@@ -124,7 +121,7 @@ final class ParticleSystem {
     func clear() {
         bursts.removeAll()
         shards.removeAll()
-        trail.removeAll()
+        trails.removeAll()
         pendingClicks.removeAll()
     }
 
@@ -175,17 +172,17 @@ final class ParticleSystem {
         }
     }
 
-    private func spawnTrailShards(from: SIMD2<Float>, to: SIMD2<Float>, distance: Float) {
+    private func spawnTrailShards(from: SIMD2<Float>, to: SIMD2<Float>, distance: Float, trail: CursorTrail) {
         let spacing = max(1, BAEffect.shards.trailSpacing * scale)
-        let combined = trailDistanceSinceShard + distance
+        let combined = trail.distanceSinceShard + distance
         let strides = Int(combined / spacing)
         guard strides > 0, shards.count < BAEffect.shards.maxCount else {
-            trailDistanceSinceShard = combined.truncatingRemainder(dividingBy: spacing)
+            trail.distanceSinceShard = combined.truncatingRemainder(dividingBy: spacing)
             return
         }
 
         for stride in 0..<strides {
-            let travelled = spacing - trailDistanceSinceShard + Float(stride) * spacing
+            let travelled = spacing - trail.distanceSinceShard + Float(stride) * spacing
             let progress = min(1, travelled / distance)
             let position = from + (to - from) * progress
             spawnTrailShard(at: position)
@@ -193,7 +190,7 @@ final class ParticleSystem {
                 break
             }
         }
-        trailDistanceSinceShard = combined.truncatingRemainder(dividingBy: spacing)
+        trail.distanceSinceShard = combined.truncatingRemainder(dividingBy: spacing)
     }
 
     private func spawnTrailShard(at position: SIMD2<Float>) {

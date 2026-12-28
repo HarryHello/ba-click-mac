@@ -183,6 +183,7 @@ BA_CLICK_LOOP=1 ./run.sh   # auto-clicks screen center every 0.9 s
 | Variable | Effect | 说明 |
 |---|---|---|
 | `BA_CLICK_LOOP=1` | Auto-click at screen center every 0.9 s (isolated click-effect testing) | 每 0.9 秒在屏幕中心自动点击（单独测试点击特效） |
+| `BA_DEBUG_POINTERS=1` | Log changes of source PID, source state or mouse event type to stderr, without coordinates | 来源或事件类型变化时，在终端输出来源 PID、状态和鼠标事件类型，不输出坐标 |
 | `BA_SHOW_HUD=1` | Show the debug HUD (render rates, skip counters, degraded flags, drawAge) in the top-left corner | 在左上角显示调试 HUD（渲染速率、跳过计数、降级标志、drawAge） |
 | `BA_DISABLE_BLOOM=1` | Disable bloom entirely (core effect only) | 完全关闭辉光（只画核心特效） |
 | `BA_BLOOM_DEBUG_VIEW=1` | Show only the bloom pyramid (no core) — for verifying the glow itself | 只显示辉光金字塔（无核心）—— 用于验证辉光本身 |
@@ -256,9 +257,9 @@ Every runtime setting touches the same places — keep them in sync:
   
   **每屏常驻 `NSPanel`**——每个已连接显示器都有一个无边框、非激活覆盖层，`level = .floating`、`collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]`、`ignoresMouseEvents = true`。每屏独立面板可避开 macOS/Spaces 下单个超大透明窗口无法在所有显示器渲染的边缘情况。
 
-- **Manual vsync-synced render loop** — the MTKView's internal display link randomly stalls after Space/fullscreen transitions (the effect appeared "sometimes dead"), so we keep `isPaused = true` and drive `MTKView.draw()` ourselves via a `CADisplayLink` (vsync-synced). The trail samples the live mouse position every frame, so it stays smooth even when the OS coalesces mouse-moved events. An App Nap activity (`beginActivity(.userInitiated)`) keeps the background app's driver alive, and a watchdog rebuilds the driver if the tick loop goes silent.
+- **Manual vsync-synced render loop** — the MTKView's internal display link randomly stalls after Space/fullscreen transitions (the effect appeared "sometimes dead"), so we keep `isPaused = true` and drive `MTKView.draw()` ourselves via a `CADisplayLink` (vsync-synced). Each tick samples the latest movement event for each source. Clicks use their own event coordinates. An App Nap activity (`beginActivity(.userInitiated)`) keeps the background app's driver alive, and a watchdog rebuilds the driver if the tick loop goes silent.
   
-  **手动 vsync 同步渲染循环**——MTKView 内部 display link 在 Space/全屏切换后会随机停滞（表现为特效"时有时无"），所以我们保持 `isPaused = true`，用自建 `CADisplayLink`（vsync 同步）驱动 `MTKView.draw()`。尾迹每帧直接采样鼠标实时位置，即使系统合并了 mouse-moved 事件也保持顺滑。`beginActivity(.userInitiated)` 防止 App Nap 节流后台应用，看门狗会在 tick 循环沉默时重建它。
+  **手动 vsync 同步渲染循环**——MTKView 内部 display link 在 Space/全屏切换后会随机停滞（表现为特效"时有时无"），所以我们保持 `isPaused = true`，用自建 `CADisplayLink`（vsync 同步）驱动 `MTKView.draw()`。每帧分别采样各来源最新的移动事件。点击特效使用点击事件自带的坐标。`beginActivity(.userInitiated)` 防止 App Nap 节流后台应用，看门狗会在 tick 循环沉默时重建它。
 
 - **Idle power saving** — the render loop stops itself as soon as nothing is on screen; clicks / mouse moves / the click-loop wake it. With `showInFullscreen=false`, the overlay hides and rendering fully stops over fullscreen apps.
   
@@ -267,6 +268,10 @@ Every runtime setting touches the same places — keep them in sync:
 - **Events** — `NSEvent.addGlobalMonitorForEvents` observes clicks/moves system-wide. The app must **never** become frontmost, or the global monitor stops receiving events (we use `orderFrontRegardless()`, never `activate`).
   
   **事件**——`NSEvent.addGlobalMonitorForEvents` 全局监听点击/移动。应用**绝不能**变成前台，否则全局监听会收不到事件（我们只用 `orderFrontRegardless()`，绝不 `activate`）。
+
+- **Multiple pointers** — Each Quartz source PID and state ID pair has its own trail and shard spacing. To check an automation tool, quit any running copy, run `BA_DEBUG_POINTERS=1 ./run.sh`, then alternate manual and automated movement. Compare the `pid` and `state` fields for motion events. Matching pairs share a trail. A cursor drawn without mouse events cannot be tracked.
+
+  **多光标**——每组 Quartz 来源 PID 和状态 ID 都有独立的尾迹和碎片间距。要验证 Skydive 等自动化工具，先退出正在运行的 BA Click，执行 `BA_DEBUG_POINTERS=1 ./run.sh`，再交替用手和工具移动光标。对比移动事件的 `pid` 和 `state`，任一字段不同就会分开绘制。两项都相同时仍会共用尾迹。纯视觉光标若没有对应的鼠标事件，就无法追踪。
 
 - **Rendering** — offscreen HDR scene (`rgba16Float`) → `MXFinalBloom` pyramid (prefilter → downsample → upsample) → additive composite over the sharp core. Bloom is skipped entirely when nothing is on screen.
   

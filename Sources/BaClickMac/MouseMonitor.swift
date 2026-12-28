@@ -1,24 +1,59 @@
 import AppKit
 
-/// Observes global mouse events so the overlay can react to clicks and movement
-/// anywhere on the screen while remaining click-through. Callbacks receive the
-/// raw global point (bottom-left origin); the AppDelegate routes it to the
-/// overlay window that owns the clicked display.
+/// Quartz exposes the posting process and source state, not a unique cursor ID.
+/// Inputs with the same pair intentionally share a trail.
+struct PointerSource: Hashable {
+    let pid: Int64
+    let state: Int64
+
+    static let unknown = PointerSource(pid: 0, state: 0)
+}
+
+struct MouseInput {
+    let source: PointerSource
+    let point: NSPoint
+    let type: NSEvent.EventType
+    private let isMiddleButton: Bool
+
+    init(_ event: NSEvent) {
+        type = event.type
+        isMiddleButton = (type == .otherMouseDown || type == .otherMouseDragged) && event.buttonNumber == 2
+        if let cg = event.cgEvent {
+            source = PointerSource(
+                pid: cg.getIntegerValueField(.eventSourceUnixProcessID),
+                state: cg.getIntegerValueField(.eventSourceStateID)
+            )
+            // AppKit global coordinates, captured at the time of this event.
+            point = cg.unflippedLocation
+        } else {
+            source = .unknown
+            point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+        }
+    }
+
+    enum Effect { case click, trail }
+
+    func effect(for settings: FXSettings) -> Effect? {
+        switch type {
+        case .leftMouseDown: return .click
+        case .rightMouseDown: return settings.rightClickEnabled ? .click : nil
+        case .otherMouseDown: return isMiddleButton && settings.middleClickEnabled ? .click : nil
+        case .leftMouseDragged, .rightMouseDragged: return .trail
+        case .otherMouseDragged: return isMiddleButton ? .trail : nil
+        case .mouseMoved: return settings.trailAlwaysVisible ? .trail : nil
+        default: return nil
+        }
+    }
+}
+
+/// Observe global events while keeping the overlays click-through.
 final class MouseMonitor {
-    var onMouseDown: ((NSPoint) -> Void)?
-    /// Right button click (button 2). Only fires when the panel toggle is on
-    /// (the AppDelegate applies the toggle; the monitor just reports events).
-    var onRightMouseDown: ((NSPoint) -> Void)?
-    /// Middle button click (button 3).
-    var onMiddleMouseDown: ((NSPoint) -> Void)?
-    /// Left button held + dragging (always feeds the trail).
-    var onMouseDrag: ((NSPoint) -> Void)?
-    /// Plain mouse move, no button (feeds the trail only when "always visible").
-    var onMouseMove: ((NSPoint) -> Void)?
-
     private var monitor: Any?
+    private let debugSources = ProcessInfo.processInfo.environment["BA_DEBUG_POINTERS"] == "1"
+    private var lastSource: PointerSource?
+    private var lastType: NSEvent.EventType?
 
-    func start() {
+    func start(handler: @escaping (MouseInput) -> Void) {
         monitor = NSEvent.addGlobalMonitorForEvents(
             matching: [
                 .leftMouseDown, .leftMouseDragged,
@@ -28,26 +63,13 @@ final class MouseMonitor {
             ]
         ) { [weak self] event in
             guard let self else { return }
-            let point = NSEvent.mouseLocation
-            switch event.type {
-            case .leftMouseDown:
-                self.onMouseDown?(point)
-            case .rightMouseDown:
-                self.onRightMouseDown?(point)
-            case .otherMouseDown:
-                // .otherMouseDown covers buttons 3+; we only care about the
-                // middle button (buttonNumber == 2).
-                if event.buttonNumber == 2 {
-                    self.onMiddleMouseDown?(point)
-                }
-            case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-                // Any held button dragging feeds the trail.
-                self.onMouseDrag?(point)
-            case .mouseMoved:
-                self.onMouseMove?(point)
-            default:
-                break
+            let input = MouseInput(event)
+            if self.debugSources, self.lastSource != input.source || self.lastType != input.type {
+                self.lastType = input.type
+                self.lastSource = input.source
+                dlog("[pointer] pid=\(input.source.pid) state=\(input.source.state) event=\(input.type)")
             }
+            handler(input)
         }
     }
 

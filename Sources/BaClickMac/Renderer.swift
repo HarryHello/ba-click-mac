@@ -304,7 +304,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         appendDisks(to: &diskVertices)
         appendRings(to: &ringVertices)
         appendShards(to: &triangleVertices)
-        appendTrail(to: &trailVertices, now: now)
+        for trail in particleSystem.trails.values {
+            appendTrail(trail.points, to: &trailVertices, now: now)
+        }
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             return
@@ -600,8 +602,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func appendTrail(to vertices: inout [TexturedVertex], now: Double) {
-        let points = particleSystem.trail
+    private func appendTrail(_ points: [TrailPoint], to vertices: inout [TexturedVertex], now: Double) {
         guard points.count >= 2 else { return }
         let lifetime = BAEffect.trail.lifetimeSec
 

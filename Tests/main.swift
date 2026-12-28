@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import simd
 import Darwin
@@ -53,6 +54,7 @@ func testParticleSystem() {
 
     ps.addClick(at: SIMD2(100, 100))
     expect(ps.bursts.isEmpty, "click not processed until update")
+    expect(ps.hasActiveParticles(), "pending click wakes an otherwise idle display")
     ps.update(now: 1000.0) // now is in seconds (CACurrentMediaTime style)
     expect(ps.bursts.count == 1, "click processed on update")
     expect(ps.bursts[0].ageMs == 0, "burst starts at age 0")
@@ -75,9 +77,9 @@ func testParticleSystem() {
     ps2.setViewportHeight(1080)
     ps2.addTrailPoint(at: SIMD2(0, 0))
     ps2.addTrailPoint(at: SIMD2(0, 0))
-    expect(ps2.trail.count == 1, "identical trail points deduped")
+    expect(ps2.trailPointCount == 1, "identical trail points deduped")
     ps2.addTrailPoint(at: SIMD2(0, 100))
-    expect(ps2.trail.count == 2, "distant trail point added")
+    expect(ps2.trailPointCount == 2, "distant trail point added")
 
     // clear() drops bursts, shards and trail immediately.
     let ps3 = ParticleSystem()
@@ -88,7 +90,7 @@ func testParticleSystem() {
     ps3.update(now: 1000)
     expect(ps3.hasActiveParticles(), "system active before clear")
     ps3.clear()
-    expect(ps3.bursts.isEmpty && ps3.shards.isEmpty && ps3.trail.isEmpty, "clear empties everything")
+    expect(ps3.bursts.isEmpty && ps3.shards.isEmpty && ps3.trails.isEmpty, "clear empties everything")
     expect(!ps3.hasActiveParticles(), "inactive after clear")
 }
 
@@ -114,14 +116,68 @@ func testSettingsResetToDefaults() {
 func testTrailAnchorStale() {
     let ps = ParticleSystem()
     ps.setViewportHeight(1080)
-    ps.addTrailPoint(at: SIMD2(100, 100))
-    // Simulate the cursor being fed to another display for a while.
-    Thread.sleep(forTimeInterval: ParticleSystem.trailAnchorTimeout + 0.05)
-    ps.addTrailPoint(at: SIMD2(1500, 900))
+    ps.addTrailPoint(at: SIMD2(100, 100), now: 1)
+    // Simulate a display receiving no updates while the cursor is elsewhere.
+    ps.addTrailPoint(at: SIMD2(1500, 900), now: 2)
     expect(ps.shards.isEmpty, "stale anchor: no shard storm after a long gap")
-    // A fresh, recent segment still spawns shards as before.
-    ps.addTrailPoint(at: SIMD2(700, 900))
+    expect(ps.trailPointCount == 1, "stale ribbon also starts fresh")
+    ps.addTrailPoint(at: SIMD2(700, 900), now: 2.01)
     expect(!ps.shards.isEmpty, "fresh segment still spawns trail shards")
+}
+
+func testIndependentTrails() {
+    let ps = ParticleSystem()
+    ps.setViewportHeight(1080)
+    let a = PointerSource(pid: 0, state: 1)
+    let b = PointerSource(pid: 42, state: 1)
+    let spacing = BAEffect.shards.trailSpacing
+    ps.addTrailPoint(at: SIMD2(0, 0), source: a, now: 1)
+    ps.addTrailPoint(at: SIMD2(1500, 800), source: b, now: 1)
+    ps.addTrailPoint(at: SIMD2(spacing * 0.75, 0), source: a, now: 1.01)
+    ps.addTrailPoint(at: SIMD2(1500, 800 + spacing * 0.75), source: b, now: 1.01)
+    expect(ps.shards.isEmpty, "separate anchors and partial shard distances")
+    expect(ps.trails[a]?.points.map { $0.position.y } == [0, 0], "first ribbon stays horizontal")
+    expect(ps.trails[b]?.points.map { $0.position.x } == [1500, 1500], "second ribbon stays vertical")
+    ps.addTrailPoint(at: SIMD2(spacing, 0), source: a, now: 1.2)
+    expect(ps.shards.count == 1, "only the first cursor crossed a shard interval")
+    ps.update(now: 1.35)
+    expect(ps.trails[b] == nil && ps.trails[a]?.points.count == 1, "sources expire independently")
+    ps.clear()
+    ps.addTrailPoint(at: SIMD2(1800, 900), source: a, now: 1.36)
+    expect(ps.shards.isEmpty && ps.trailPointCount == 1, "clear forgets every anchor")
+    ps.update(now: 2)
+    expect(!ps.hasActiveParticles(), "no stale sources keep the display awake")
+}
+
+func testMouseInput() {
+    // Construct event snapshots only. Never post these into the user session.
+    func input(_ type: CGEventType, _ button: CGMouseButton, pid: Int64, state: Int64) -> MouseInput {
+        let cg = CGEvent(mouseEventSource: nil, mouseType: type,
+                         mouseCursorPosition: CGPoint(x: -32, y: 64), mouseButton: button)!
+        cg.setIntegerValueField(.eventSourceUnixProcessID, value: pid)
+        cg.setIntegerValueField(.eventSourceStateID, value: state)
+        let event = MouseInput(NSEvent(cgEvent: cg)!)
+        expect(event.point == cg.unflippedLocation, "event location survives conversion on a secondary display")
+        expect(event.source == PointerSource(pid: pid, state: state), "Quartz source fields survive conversion")
+        return event
+    }
+
+    let move = input(.mouseMoved, .left, pid: 0, state: 1)
+    let drag = input(.rightMouseDragged, .right, pid: 42, state: 0)
+    let click = input(.leftMouseDown, .left, pid: 42, state: 0)
+    let right = input(.rightMouseDown, .right, pid: 42, state: 0)
+    let middle = input(.otherMouseDown, .center, pid: 0, state: 0)
+    var settings = FXSettings()
+    expect(move.source != middle.source, "different source states can separate the same PID")
+    expect(move.effect(for: settings) == .trail, "free motion draws by default")
+    expect(middle.effect(for: settings) == .click, "middle click draws by default")
+    settings.trailAlwaysVisible = false
+    settings.rightClickEnabled = false
+    settings.middleClickEnabled = false
+    expect(move.effect(for: settings) == nil, "another source dragging cannot enable free motion")
+    expect(drag.effect(for: settings) == .trail, "drag works independently of right click toggle")
+    expect(click.effect(for: settings) == .click, "left click still draws in drag-only mode")
+    expect(right.effect(for: settings) == nil && middle.effect(for: settings) == nil, "button toggles respected")
 }
 
 // MARK: - SettingsStore
@@ -549,6 +605,8 @@ func testFXSettings() {
 testBAEval()
 testParticleSystem()
 testTrailAnchorStale()
+testIndependentTrails()
+testMouseInput()
 testFXSettings()
 testL10n()
 testL10nJapanese()

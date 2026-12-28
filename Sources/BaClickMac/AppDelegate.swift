@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var window: NSWindow?
     private var overlayView: TransparentMTKView?
     private var mouseMonitor: MouseMonitor?
+    private var pendingMoves: [PointerSource: NSPoint] = [:]
     private var renderer: Renderer?
     private var statusLabel: NSTextField?
     private var statusTimer: Timer?
@@ -238,39 +239,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.statusTimer = timer
         updateStatus()
 
-        // Capture global mouse events. The overlay itself ignores mouse events,
-        // so we observe them system-wide and feed the effect manually.
-        //
-        // The event callbacks only WAKE the render loop; the actual trail
-        // sampling happens every render tick (renderTick) so the trail stays
-        // dense even when events are coalesced. The click still feeds directly.
         let monitor = MouseMonitor()
-        monitor.onMouseDown = { [weak self] point in
-            guard let self, self.effectsAllowed else { return }
-            self.startRenderTimer() // wake the idle-stopped render loop
-            self.addClick(at: point)
-        }
-        monitor.onRightMouseDown = { [weak self] point in
-            guard let self, self.effectsAllowed, self.store.model.rightClickEnabled else { return }
-            self.startRenderTimer()
-            self.addClick(at: point)
-        }
-        monitor.onMiddleMouseDown = { [weak self] point in
-            guard let self, self.effectsAllowed, self.store.model.middleClickEnabled else { return }
-            self.startRenderTimer()
-            self.addClick(at: point)
-        }
-        monitor.onMouseDrag = { [weak self] _ in
-            guard let self, self.effectsAllowed else { return }
+        monitor.start { [weak self] input in
+            guard let self, self.effectsAllowed,
+                  let effect = input.effect(for: self.store.model) else { return }
+            switch effect {
+            case .click:
+                self.addClick(at: input.point)
+            case .trail:
+                // Coalesce high-rate motion per source, never across cursors.
+                self.pendingMoves[input.source] = input.point
+            }
             self.startRenderTimer()
         }
-        monitor.onMouseMove = { [weak self] _ in
-            // Trail follows a free move only when "always visible" is on;
-            // dragging (left button held) always wakes it.
-            guard let self, self.effectsAllowed, self.store.model.trailAlwaysVisible else { return }
-            self.startRenderTimer()
-        }
-        monitor.start()
         mouseMonitor = monitor
 
         // BA_CLICK_LOOP=1 auto-spawns a click at screen center every 0.9s so
@@ -507,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncRenderTimer()
         applyTopmostState()
         if !effectsAllowed {
+            pendingMoves.removeAll()
             overlays.forEach { $0.renderer.particleSystem.clear() }
         }
     }
@@ -557,11 +539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CAFrameRateRange(minimum: 24, maximum: 240, preferred: Float(max(1, rate)))
     }
 
-    /// One render tick (called by the display link / fallback timer).
-    ///
-    /// Samples the live mouse position every frame so the trail stays dense
-    /// (smooth curves, no polylines) even when the OS coalesces mouse-moved
-    /// events while the main thread is busy rendering.
+    /// Sample each moving source once per tick, even when drawing is paced.
     @objc private func renderTick() {
         guard !overlays.isEmpty else { return }
         let now = CACurrentMediaTime()
@@ -576,19 +554,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let drawNow = drawPacer.shouldDraw(at: now, budget: currentRenderInterval)
-        if effectsAllowed {
-            // Bit 0 = left, bit 1 = right, bit 2 = middle (button 3). Any held
-            // button feeds the trail so right/middle drags also draw it when
-            // "always visible" is off.
-            let dragging = (NSEvent.pressedMouseButtons & 0b111) != 0
-            if store.model.trailAlwaysVisible || dragging {
-                // The trail point belongs to the display the cursor is on.
-                let point = NSEvent.mouseLocation
-                if let routed = overlay(containing: point) {
-                    routed.overlay.renderer.particleSystem.addTrailPoint(at: routed.localPoint)
-                }
+        for (source, point) in pendingMoves {
+            if let routed = overlay(containing: point) {
+                routed.overlay.renderer.particleSystem.addTrailPoint(at: routed.localPoint, source: source, now: now)
             }
         }
+        pendingMoves.removeAll(keepingCapacity: true)
         // Skipped draws only delay the repaint; the accumulated trail points
         // are all rendered on the next draw, so nothing is lost. Per-display:
         // empty displays skip their whole pipeline. And a display whose
@@ -761,7 +732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overlays.first?.renderer.bloomResolutionScale ?? 0.5,
             drawAgeText,
             bloomState,
-            renderer?.particleSystem.trail.count ?? 0
+            renderer?.particleSystem.trailPointCount ?? 0
         )
     }
 
