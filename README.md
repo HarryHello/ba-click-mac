@@ -158,8 +158,14 @@ brew install --cask harryhello/tap/ba-click
 ```bash
 ./build.sh            # compile → .build/ba-click-mac
 ./run.sh              # build (if needed) then run
-./test.sh             # unit tests: BAEval / ParticleSystem / FXSettings / UpdateManager
+./test.sh             # unit tests
+./test.sh -O          # optimized tests
+./build.sh --check-release  # compile both release architectures without signing
 ```
+
+The default build version comes from `Resources/Version.txt`. Set `BA_CLICK_VERSION` to override it for one build.
+
+构建版本默认取自 `Resources/Version.txt`，可用 `BA_CLICK_VERSION` 临时覆盖。
 
 Or build a double-clickable app bundle / 或构建可双击的 .app 包:
 
@@ -198,7 +204,7 @@ The app reads `settings.json` from the **current working directory**, the **exec
 |---|---|---|
 | `themeColor` | `"#00A0FF"` | sRGB theme for all effects, in #RRGGBB / 整套特效的 sRGB 主题色，格式为 #RRGGBB |
 | `automaticPointerColors` | `true` | Assign additional pointers colors in order of first use / 按首次出现的顺序为其他光标自动配色 |
-| `pointerColors` | `{}` | Custom colors by order, e.g. `{"1":"#CC55EE"}` / 按顺序自定义其他光标的颜色，从 1 开始 |
+| `pointerColors` | `{}` | Custom colors 1–256, e.g. `{"1":"#CC55EE"}` / 按顺序自定义第 1 至 256 个其他光标的颜色 |
 | `pointerRules` | `{}` | Bundle ID → `primary`, `automatic` or `#RRGGBB` / 按应用标识指定主光标、自动配色或固定色 |
 | `tintedRings` | `false` | Preserve more theme color in bright rings / 增强光环色彩，关闭时保留原版白亮高光 |
 | `diskScale` | `0.8` | Center disk size multiplier / 中心圆盘尺寸倍率 |
@@ -215,10 +221,16 @@ The app reads `settings.json` from the **current working directory**, the **exec
 | `bloomFalloff` | `0.35` | Rational falloff knee `a = lum/(lum+k)` / 有理式衰减拐点 |
 | `bloomBoost` | `1.2` | Extra glow overlay brightness / 辉光叠加额外亮度 |
 | `enabled` | `true` | Master effect switch / 效果总开关 |
+| `powerConnectedOnly` | `false` | Pause on battery power / 仅在接通电源时启用 |
+| `autoUpdateCheck` | `true` | Automatically check for updates / 自动检查更新 |
+| `language` | `"auto"` | Interface language (auto, zh, en, ja) / 界面语言 |
+| `clickCountEnabled` | `false` | Count clicks / 启用点击统计 |
+| `clickCount` | `0` | Saved click total / 累计点击次数 |
+| `forceTopmost` | `false` | Use the private SkyLight overlay space / 使用私有接口强制置顶 |
 | `trailAlwaysVisible` | `true` | Trail on any mouse move; `false` = only while dragging any button / 尾迹始终显示；`false` = 仅按住任意鼠标键拖动时 |
 | `rightClickEnabled` | `true` | Spawn the click effect on right-click (button 2) / 右键点击触发效果 |
 | `middleClickEnabled` | `true` | Spawn the click effect on middle-click (button 3) / 中键点击触发效果 |
-| `clickBrightness` | `1.0` | Click effect brightness / 点击效果亮度 |
+| `clickBrightness` | `1.0` | Click brightness (0–1 adjusts glow only) / 点击效果亮度（0 至 1 只调辉光） |
 | `clickDiskOpacity` | `1.0` | Click disk opacity (higher = more opaque) / 点击圆盘不透明度（越高越实） |
 | `triangleOpacity` | `1.0` | Triangle particle opacity (higher = more opaque) / 三角粒子不透明度（越高越实） |
 | `refreshRate` | `60` | Render refresh rate (30/60/120/240) / 渲染刷新率 |
@@ -227,9 +239,9 @@ The app reads `settings.json` from the **current working directory**, the **exec
 >
 > **开机自启**不保存在 `settings.json` 里——它是系统状态（SMAppService / LaunchAgent），由面板的开机自启开关控制。
 >
-> **Lenient parsing**: a `settings.json` may contain **only the keys you want to override** — missing keys keep the defaults. Unknown keys print a warning to stderr (ignored); invalid JSON prints a warning and falls back to defaults. This is intentional, so a partial edit never silently wipes your other settings.
+> **Lenient parsing** — Missing settings use defaults. Invalid pointer colors and rules are skipped individually. The loader skips unreadable JSON. The first edit backs up a malformed destination file as `*.invalid-<UUID>` before saving atomically.
 >
-> **解析规则**：`settings.json` 可以**只写你要改的键**——缺失的键沿用默认值。未知键会在 stderr 打印告警（忽略）；JSON 非法会打印告警并回退默认值。这是刻意设计：部分修改不会悄悄丢掉其它设置。
+> **解析规则**　缺失字段沿用默认值，错误的光标颜色和应用规则逐条跳过。加载时跳过损坏的 JSON，首次改写前将损坏的文件备份为 `*.invalid-<UUID>`。设置使用原子写入，正常退出前会保存待写改动。
 >
 > `settings.json` is **git-ignored** (personal tuning stays local); commit changes to `settings.example.json` instead.
 >
@@ -274,9 +286,9 @@ Every runtime setting touches the same places — keep them in sync:
   
   **事件**——全局监听器接收发往其他应用的鼠标事件。本地监听器接收发往 BA Click 的事件并原样放行，取色器获得焦点后仍能预览光环和尾迹。应用内点击不计入点击统计。
 
-- **Theme color** — Choose a preset or click **Wheel** to open the macOS color wheel next to the panel. The first preset restores classic blue. The renderer adjusts the disk, ring and shard keyframes relative to the chosen theme in OKLCH, preserving white flashes. The dots preview the first four extra pointers. Assignments last until quit, including across displays. Turning off automatic colors keeps separate paths.
+- **Theme color** — Choose a preset or click **Wheel** to open the macOS color wheel next to the panel. The first preset restores classic blue. The renderer adjusts the disk, ring and shard keyframes relative to the chosen theme in OKLCH, preserving white flashes. The dots preview the first four extra pointers. Assignments follow the cursor across displays. Slots are reclaimed when an app exits or the 512-source cache fills. Turning off automatic colors keeps separate paths.
 
-  **主题色**——点击预设色，或点击右侧的「色轮」按钮，在面板旁打开 macOS 系统色轮。第一枚色块可恢复原版蓝色。圆盘、光环和碎片根据主题色在 OKLCH 色彩空间中调整关键帧，保留初始白色闪光。系统光标使用主题色，其他来源按首次触发特效的顺序分配颜色，右侧圆点预览前四种。跨屏和停顿后仍保留分配顺序，退出后重新分配。关闭自动配色仍会分别绘制各条轨迹。
+  **主题色**——点击预设色，或点击右侧的「色轮」按钮，在面板旁打开 macOS 系统色轮。第一枚色块可恢复原版蓝色。圆盘、光环和碎片根据主题色在 OKLCH 色彩空间中调整关键帧，保留初始白色闪光。系统光标使用主题色，其他来源按首次触发特效的顺序分配颜色，右侧圆点预览前四种。光标跨屏时保留颜色。应用退出后回收编号，缓存超过 512 个来源时优先回收最久未使用的编号。关闭自动配色仍会分别绘制各条轨迹。
 
 - **Pointers…** — Open the button beside **Stronger Ring Color**. **Pointer Colors** lets you edit the first four colors, add more, or reset individual colors to follow the theme. **App Rules** lists identified event senders seen while effects were enabled, plus saved rules. **Primary** shares the system trail and color (the default for BetterAndBetter). **Auto** uses the pointer’s order. **Fixed** keeps separate trails and uses the chosen color even with auto-color off. Only overrides are saved by bundle ID. Sources without a bundle ID still use automatic routing.
 
@@ -301,9 +313,9 @@ Every runtime setting touches the same places — keep them in sync:
   
   **鼠标按键**——左键、右键、中键点击都会触发点击特效；右键 / 中键可在面板中独立开关（`rightClickEnabled` / `middleClickEnabled`）。
 
-- **Updates / 更新** — panel's **检查更新 (Check for Updates)** queries the GitHub latest release API and compares versions; **自动检测更新 (Check Automatically)** (on by default) checks once at launch (3s in) and each time the panel opens, throttled to once per 60s and silent on failure — the manual button always checks for real. The status line always shows the running version (e.g. `v1.0.0`) when idle, then "up to date" / "update available" after a check. **立即更新 (Update Now)** downloads the DMG for the running architecture, verifies it is signed with the SAME certificate as the running app (designated-requirement match — a tampered proxy-served download is refused), mounts it, atomically replaces the app bundle via a detached helper (`~/Library/Logs/BA Click/update.log`, rollback on failure) and relaunches. When auto-update isn't possible (raw binary / unwritable location / failure) it opens the GitHub Releases page; Homebrew installs (Caskroom path) get a hint to run `brew upgrade --cask ba-click` instead. The **GitHub 仓库 (GitHub Repo)** button opens the repo home.
+- **Updates / 更新** — panel's **检查更新 (Check for Updates)** queries the GitHub latest release API and compares versions; **自动检测更新 (Check Automatically)** (on by default) checks once at launch (3s in) and each time the panel opens, throttled to once per 60s and silent on failure — the manual button always checks for real. The status line always shows the running version (e.g. `v1.0.0`) when idle, then "up to date" / "update available" after a check. **立即更新 (Update Now)** downloads the DMG for the running architecture, mounts it, checks the application against the running app’s designated signing requirement, replaces the app bundle via a detached helper (`~/Library/Logs/BA Click/update.log`, rollback on failure) and relaunches. When auto-update isn't possible (raw binary / unwritable location / failure) it opens the GitHub Releases page; Homebrew installs (Caskroom path) get a hint to run `brew upgrade --cask ba-click` instead. The **GitHub 仓库 (GitHub Repo)** button opens the repo home.
   
-  **更新**——面板**检查更新**查询 GitHub 最新 release 并与当前版本对比；**自动检测更新**（默认开）在启动 3 秒后和每次打开面板时各检查一次，60 秒节流、失败静默——手动点按钮则始终真实检查。状态栏空闲时常显当前版本号（如 `v1.0.0`），检查后显示 `v1.0.0 已是最新版本` / `发现新版本 vX.Y.Z`。**立即更新**下载对应架构 DMG，先校验其签名与当前应用是同一张证书（设计需求匹配，代理投递的篡改包会被拒绝）→ 挂载 → 通过分离助手脚本原子替换应用包（日志在 `~/Library/Logs/BA Click/update.log`，失败自动回滚）→ 自动重启。无法自动更新（裸二进制 / 目录不可写 / 失败）时跳转 GitHub Releases 页面；Homebrew 安装（Caskroom 路径）则提示改用 `brew upgrade --cask ba-click`；**GitHub 仓库**按钮打开仓库主页。
+  **更新**——面板**检查更新**查询 GitHub 最新 release 并与当前版本对比；**自动检测更新**（默认开）在启动 3 秒后和每次打开面板时各检查一次，60 秒节流、失败静默——手动点按钮则始终真实检查。状态栏空闲时常显当前版本号（如 `v1.0.0`），检查后显示 `v1.0.0 已是最新版本` / `发现新版本 vX.Y.Z`。**立即更新**下载对应架构 DMG，挂载后校验新应用是否满足当前应用的指定签名要求，再由独立脚本替换应用包（日志在 `~/Library/Logs/BA Click/update.log`，失败自动回滚）→ 自动重启。无法自动更新（裸二进制 / 目录不可写 / 失败）时跳转 GitHub Releases 页面；Homebrew 安装（Caskroom 路径）则提示改用 `brew upgrade --cask ba-click`；**GitHub 仓库**按钮打开仓库主页。
 
 - **Battery saver / 仅接通电源时启用** — when the toggle is on, all effects pause on battery power and resume the moment AC power returns (IOKit power-source notification). Desktops without a battery count as always plugged in, so the toggle is a no-op there.
   
@@ -333,7 +345,7 @@ Sources/BaClickMac/
   AppDelegate.swift          Per-display NSPanel overlays, vsync render loop,
                              mouse-event routing, fullscreen handling, watchdog, HUD
   TransparentMTKView.swift   Non-opaque MTKView
-  MouseMonitor.swift         Global mouse event observation (raw global points)
+  MouseMonitor.swift         Local and global mouse events in screen coordinates
   ScreenGeometry.swift       Global→overlay coordinate conversion + display routing
   ParticleSystem.swift       Click particles + trail simulation
   Renderer.swift             Metal pipelines, geometry building, bloom pyramid
@@ -356,6 +368,7 @@ Sources/BaClickMac/
   AppInfo.swift              App version + GitHub links
   L10n.swift                 Chinese/English/Japanese strings + language override
 Resources/
+  Version.txt                Default build version
   AppIcon.icns               macOS app icon (used by the .app bundle)
   icon.png                   App icon bitmap (Dock icon for the raw binary)
   bar_icon_22/44.png         Menu bar icon (1x / 2x template)
@@ -366,6 +379,7 @@ icons/
 tools/
   svg2png.sh / svg2png.swift SVG → PNG converter (menu bar icon regeneration)
   build-icon.sh              Regenerate icon.png + AppIcon.icns from icons/icon.icon
+  update-homebrew-tap.sh     Update the Homebrew cask after release
   make-dmg-background.sh     Regenerate the DMG background (from ../room_night.png)
 Tests/
   main.swift                 Unit tests: BAEval / ParticleSystem / FXSettings / L10n /
@@ -373,6 +387,7 @@ Tests/
 .github/workflows/build.yml  CI: build + unit tests on macOS
 build.sh                     Build binary, --app for the .app bundle, --release for DMGs
 build-app.sh                 Wrapper for ./build.sh --app
+run.sh                       Rebuild changed sources and run the binary
 test.sh                      Build & run the unit tests
 settings.example.json        Template for optional runtime tuning
 ```

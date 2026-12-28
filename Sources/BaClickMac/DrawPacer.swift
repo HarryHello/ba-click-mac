@@ -76,3 +76,28 @@ struct DrawPacer {
         ema = budget
     }
 }
+
+/// Each overlay owns its last completed frame. A skipped tick never counts
+/// as a clear. A failed submission leaves the previous drawable unchanged.
+struct DisplayFrameState {
+    enum Action { case idle, wait, draw, clear }
+    private(set) var hasContent = false
+    private var pendingContent: Bool?
+    var inFlight: Bool { pendingContent != nil }
+    var needsTick: Bool { inFlight || hasContent }
+
+    func action(active: Bool, paced: Bool) -> Action {
+        if inFlight { return .wait }
+        if active { return paced ? .draw : .wait }
+        return hasContent ? .clear : .idle
+    }
+
+    mutating func submit(hasContent: Bool) {
+        pendingContent = hasContent
+    }
+
+    mutating func complete(success: Bool) {
+        if success, let pendingContent { hasContent = pendingContent }
+        pendingContent = nil
+    }
+}

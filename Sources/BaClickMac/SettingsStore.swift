@@ -19,7 +19,9 @@ final class SettingsStore: ObservableObject {
     func setColor(_ color: ThemeColor?, for slot: PointerSlot) {
         switch slot {
         case .primary: model.themeColor = color ?? .classic
-        case .alternate(let index): model.pointerColors[index] = color
+        case .alternate(let index):
+            guard FXSettings.customColorRange.contains(index) else { return }
+            model.pointerColors[index] = color
         case .application(let id):
             setRule(color.map(PointerRule.fixed) ?? .defaultRule(for: id), for: id)
             return
@@ -119,12 +121,28 @@ final class SettingsStore: ObservableObject {
         persistTimer = timer
     }
 
+    func flushPendingChanges() {
+        if persistTimer != nil { persist() }
+    }
+
     func persist() {
+        persistTimer?.invalidate()
+        persistTimer = nil
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(model) else { return }
         do {
-            try data.write(to: FXSettings.persistURL())
+            let target = FXSettings.persistURL()
+            // A broken file must survive both launch and the first later edit.
+            if FileManager.default.fileExists(atPath: target.path) {
+                let existing = try Data(contentsOf: target)
+                if (try? JSONDecoder().decode(FXSettings.self, from: existing)) == nil {
+                    let backup = target.appendingPathExtension("invalid-\(UUID().uuidString)")
+                    try existing.write(to: backup, options: .withoutOverwriting)
+                    dlog("[settings] saved unreadable original to \(backup.path)")
+                }
+            }
+            try data.write(to: target, options: .atomic)
         } catch {
             dlog("[settings] could not persist: \(error)")
         }

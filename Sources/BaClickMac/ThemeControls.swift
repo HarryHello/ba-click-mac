@@ -7,7 +7,11 @@ extension ThemeColor {
     }
 
     init?(_ color: Color) {
-        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        self.init(nsColor: NSColor(color))
+    }
+
+    init?(nsColor: NSColor) {
+        guard let c = nsColor.usingColorSpace(.sRGB) else { return nil }
         self.init(rgb: SIMD3(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent)) * 255)
     }
 }

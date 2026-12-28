@@ -58,6 +58,7 @@ final class PointerApplications: ObservableObject {
     @Published private(set) var names: [String: String] = [:]
     private var identifiers: [pid_t: String] = [:]
     private var retryAfter: [pid_t: TimeInterval] = [:]
+    var onTermination: ((pid_t) -> Void)?
     private var termination: NSObjectProtocol?
 
     init() {
@@ -67,6 +68,7 @@ final class PointerApplications: ObservableObject {
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                 self?.identifiers.removeValue(forKey: app.processIdentifier)
                 self?.retryAfter.removeValue(forKey: app.processIdentifier)
+                self?.onTermination?(app.processIdentifier)
             }
         }
     }

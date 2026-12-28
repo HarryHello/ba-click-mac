@@ -9,14 +9,13 @@ mkdir -p .build
 
 SRCS=$(ls Sources/BaClickMac/*.swift | grep -v '/main\.swift$')
 
-swiftc \
+swiftc "$@" \
   -module-cache-path .build/module-cache \
   -o .build/baclick-tests \
   $SRCS Tests/main.swift \
   -framework AppKit \
   -framework Metal \
   -framework MetalKit \
-  -framework MetalPerformanceShaders \
   -framework CoreGraphics \
   -framework QuartzCore \
   -framework IOKit \

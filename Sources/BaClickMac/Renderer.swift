@@ -1,7 +1,6 @@
 import AppKit
 import Metal
 import MetalKit
-import MetalPerformanceShaders
 import QuartzCore
 import simd
 
@@ -63,26 +62,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     var debugBloomIntensityFactor: Float {
         Float(Foundation.exp(Double(settings.bloomStrength) / 10.0 * 0.6931471805599453) - 1.0)
     }
-    /// Timestamp (CACurrentMediaTime) of the last successful draw callback.
-    /// AppDelegate's watchdog uses this to detect a stalled display link.
-    private(set) var lastDrawTime: TimeInterval = 0
-    /// True while the previous frame's command buffer is still executing on
-    /// the GPU. Starting another frame then risks blocking the main thread in
-    /// `view.currentDrawable` (CAMetalLayer waits up to ~1s for a free
-    /// drawable when the pool is exhausted) — which freezes sampling and lets
-    /// the trail head lag the cursor. Callers skip the frame instead.
-    ///
-    /// Written from Metal's completion queue, read from the main thread; a
-    /// word-sized Bool store is effectively atomic on our targets.
-    /// True while the previous frame's command buffer is still executing on
-    /// the GPU. Starting another frame then risks blocking the main thread in
-    /// `view.currentDrawable` (CAMetalLayer waits up to ~1s for a free
-    /// drawable when the pool is exhausted) — which freezes sampling and lets
-    /// the trail head lag the cursor. Callers skip the frame instead.
-    ///
-    /// Written from Metal's completion queue, read from the main thread; a
-    /// word-sized Bool store is effectively atomic on our targets.
-    private(set) var isFrameInFlight = false
+    // Accessed only on the main thread, including Metal completion delivery.
+    private(set) var frame = DisplayFrameState()
+    private let disks = VertexBatch<TexturedVertex>()
+    private let rings = VertexBatch<RingVertex>()
+    private let triangles = VertexBatch<TexturedVertex>()
+    private let trails = VertexBatch<TexturedVertex>()
+
     /// Fraction of NATIVE pixels the bloom/scene textures render at. The
     /// core particles are ALWAYS drawn at full drawable resolution (the
     /// bloom-add pass takes its glow solely from the pyramid texture), so
@@ -102,8 +88,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var bloomUpTextures: [MTLTexture] = []
     private var bloomLevelCount: Int = 4
     private var bloomSampleScale: Float = 1.0
-    private var lastBloomLevels: Int = 16
-    private var lastBloomDiffusion: Float = 7.0
     private var sceneSize: CGSize = .zero
     // Reused render pass descriptors (set per pass every frame) to avoid
     // per-frame allocation churn.
@@ -117,8 +101,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var viewportSize = SIMD2<Float>(1, 1)
     private var scale: Float = 1
 
-    init?(view: MTKView) {
-        guard let device = MTLCreateSystemDefaultDevice(),
+    init?(view: MTKView, settings: FXSettings) {
+        guard let device = view.device,
               let commandQueue = device.makeCommandQueue() else {
             dlog("[renderer] failed to create Metal device or command queue")
             return nil
@@ -149,7 +133,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Bloom now works, default ON; disable with BA_DISABLE_BLOOM=1.
         self.bloomEnabled = getenv("BA_DISABLE_BLOOM") == nil
         self.bloomDebugView = getenv("BA_BLOOM_DEBUG_VIEW") != nil
-        self.settings = FXSettings.load()
+        self.settings = settings
         particleSystem.ringScale = settings.ringScale
         particleSystem.shardScale = settings.shardScale
         dlog("[renderer] bloomEnabled=\(self.bloomEnabled) settings=disk\(settings.diskScale) ring\(settings.ringScale)")
@@ -224,7 +208,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 fragmentFunction: triangleFragment,
                 pixelFormat: view.colorPixelFormat
             )
-            self.bloomAddPipeline = try Renderer.makeAdditivePipeline(
+            self.bloomAddPipeline = try Renderer.makePipeline(
                 device: device,
                 vertexFunction: fullscreenVertex,
                 fragmentFunction: bloomAddFragment,
@@ -278,46 +262,45 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// Apply a new settings snapshot (from the management panel) immediately —
     /// no file reload. Rebuilds the bloom pyramid when its params changed.
     func applySettings(_ newSettings: FXSettings) {
-        if newSettings.bloomLevels != lastBloomLevels ||
-            newSettings.bloomDiffusion != lastBloomDiffusion {
-            lastBloomLevels = newSettings.bloomLevels
-            lastBloomDiffusion = newSettings.bloomDiffusion
-            sceneSize = .zero
-            if let view = currentView {
-                updateProjection(view: view)
-            }
-        }
+        let resize = newSettings.bloomLevels != settings.bloomLevels ||
+            newSettings.bloomDiffusion != settings.bloomDiffusion
         settings = newSettings
+        if resize {
+            sceneSize = .zero
+            if let view = currentView { updateProjection(view: view) }
+        }
         palettes.apply(newSettings)
         particleSystem.ringScale = newSettings.ringScale
         particleSystem.shardScale = newSettings.shardScale
     }
 
     func draw(in view: MTKView) {
+        guard !frame.inFlight else { return }
         let now = CACurrentMediaTime()
-        lastDrawTime = now
-
         particleSystem.update(now: now)
-
-        var diskVertices: [TexturedVertex] = []
-        var ringVertices: [RingVertex] = []
-        var triangleVertices: [TexturedVertex] = []
-        var trailVertices: [TexturedVertex] = []
-
-        appendDisks(to: &diskVertices)
-        appendRings(to: &ringVertices)
-        appendShards(to: &triangleVertices)
+        disks.reset()
+        rings.reset()
+        triangles.reset()
+        trails.reset()
+        appendDisks(to: &disks.vertices)
+        appendRings(to: &rings.vertices)
+        appendShards(to: &triangles.vertices)
         for trail in particleSystem.trails.values {
-            appendTrail(trail.points, palette: palettes.palette(for: trail.slot), to: &trailVertices, now: now)
+            appendTrail(trail.points, palette: palettes.palette(for: trail.slot), to: &trails.vertices, now: now)
         }
+        // Upload once per batch. The scene and visible passes share the data.
+        disks.prepare(device)
+        rings.prepare(device)
+        triangles.prepare(device)
+        trails.prepare(device)
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             return
         }
 
         // Skip all bloom work when nothing is on screen (idle = near-zero GPU).
-        let hasContent = !diskVertices.isEmpty || !ringVertices.isEmpty ||
-            !triangleVertices.isEmpty || !trailVertices.isEmpty
+        let hasContent = !disks.vertices.isEmpty || !rings.vertices.isEmpty ||
+            !triangles.vertices.isEmpty || !trails.vertices.isEmpty
 
         // 1) MXFinalBloom-style multi-level bloom on a single HDR scene.
         if bloomEnabled, hasContent,
@@ -330,14 +313,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             scenePass.colorAttachments[0].loadAction = .clear
             scenePass.colorAttachments[0].storeAction = .store
             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: scenePass) {
-                drawParticles(
-                    disk: diskVertices,
-                    ring: ringVertices,
-                    triangle: [],
-                    trail: trailVertices,
-                    encoder: encoder,
-                    sceneTarget: true
-                )
+                drawParticles(encoder: encoder, sceneTarget: true)
                 encoder.endEncoding()
             }
 
@@ -366,25 +342,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         // 2) Always draw the core effect directly to the window, then add the
         //    final bloom pyramid on top.
         guard let renderPassDescriptor = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable,
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else {
+              let drawable = view.currentDrawable else {
             return
         }
         renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         renderPassDescriptor.colorAttachments[0].loadAction = .clear
         renderPassDescriptor.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else { return }
 
         encoder.setVertexBytes(&viewportSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
 
         // Sharp core. Skipped in BA_BLOOM_DEBUG_VIEW so only the raw glow shows.
         if !bloomDebugView {
-            drawParticles(
-                disk: diskVertices,
-                ring: ringVertices,
-                triangle: triangleVertices,
-                trail: trailVertices,
-                encoder: encoder
-            )
+            drawParticles(encoder: encoder)
         }
 
         if bloomEnabled, hasContent, let finalBloom = bloomUpTextures.first, let hdrScene = hdrSceneTexture {
@@ -407,9 +377,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         encoder.endEncoding()
 
-        isFrameInFlight = true
-        commandBuffer.addCompletedHandler { [weak self] _ in
-            self?.isFrameInFlight = false
+        frame.submit(hasContent: hasContent)
+        commandBuffer.addCompletedHandler { [weak self] buffer in
+            let success = buffer.status == .completed
+            DispatchQueue.main.async { [weak self] in
+                self?.frame.complete(success: success)
+            }
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
@@ -477,14 +450,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         encoder.endEncoding()
     }
 
-    private func drawParticles(
-        disk: [TexturedVertex],
-        ring: [RingVertex],
-        triangle: [TexturedVertex],
-        trail: [TexturedVertex],
-        encoder: MTLRenderCommandEncoder,
-        sceneTarget: Bool = false
-    ) {
+    static func clickEmission(_ settings: FXSettings, sceneTarget: Bool) -> Float {
+        sceneTarget ? max(0, settings.clickBrightness) * settings.clickBloomStrength
+                    : max(1, settings.clickBrightness)
+    }
+
+    private func drawParticles(encoder: MTLRenderCommandEncoder, sceneTarget: Bool = false) {
         let diskPipeline = sceneTarget ? sceneDiskPipeline : self.diskPipeline
         let ringPipeline = sceneTarget ? sceneRingPipeline : self.ringPipeline
         let trailPipeline = sceneTarget ? sceneTrailPipeline : self.trailPipeline
@@ -497,20 +468,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         // VISIBLE pass never drops below 1.0 — below that only the glow
         // fades, otherwise 0 would paint the sprites BLACK (color x 0 with
         // alpha intact) instead of the plain blue "glow off" look.
-        var diskEmission = BAEffect.disk.emission * (sceneTarget ? settings.clickBloomStrength : 1.0) * max(settings.clickBrightness, 1.0)
+        var diskEmission = BAEffect.disk.emission * Self.clickEmission(settings, sceneTarget: sceneTarget)
         encoder.setFragmentBytes(&diskEmission, length: MemoryLayout<Float>.size, index: 2)
-        drawTextured(vertices: disk, texture: circleTexture, pipeline: diskPipeline, encoder: encoder)
+        draw(disks, texture: circleTexture, pipeline: diskPipeline, encoder: encoder)
 
-        var ringEmission = BAEffect.rings.hdrIntensity * (sceneTarget ? settings.clickBloomStrength : 1.0) * max(settings.clickBrightness, 1.0)
+        var ringEmission = BAEffect.rings.hdrIntensity * Self.clickEmission(settings, sceneTarget: sceneTarget)
         encoder.setFragmentBytes(&ringEmission, length: MemoryLayout<Float>.size, index: 2)
-        drawRing(vertices: ring, texture: ringTexture, pipeline: ringPipeline, encoder: encoder)
+        draw(rings, texture: ringTexture, pipeline: ringPipeline, encoder: encoder)
 
         if sceneTarget {
             var trailEmission = settings.trailBloomStrength
             encoder.setFragmentBytes(&trailEmission, length: MemoryLayout<Float>.size, index: 2)
         }
-        drawTextured(vertices: trail, texture: trailTexture, pipeline: trailPipeline, encoder: encoder)
-        drawTextured(vertices: triangle, texture: triangleTexture, pipeline: trianglePipeline, encoder: encoder)
+        draw(trails, texture: trailTexture, pipeline: trailPipeline, encoder: encoder)
+        if !sceneTarget {
+            draw(triangles, texture: triangleTexture, pipeline: trianglePipeline, encoder: encoder)
+        }
     }
 
     // MARK: - Geometry building
@@ -758,7 +731,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let uvSpan = uvMax - uvMin
         let direction: Float = BAEffect.rings.dissolveDirection >= 0 ? 1 : -1
 
-        vertices.reserveCapacity(bands * segments * 6)
+        vertices.reserveCapacity(vertices.count + bands * segments * 6)
         for band in 0..<bands {
             let innerRadius = innerEdge + bandWidth * Float(band)
             let outerRadius = innerEdge + bandWidth * Float(band + 1)
@@ -791,60 +764,46 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func drawTextured(
-        vertices: [TexturedVertex],
-        texture: MTLTexture,
-        pipeline: MTLRenderPipelineState,
-        encoder: MTLRenderCommandEncoder
-    ) {
-        guard !vertices.isEmpty else { return }
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentTexture(texture, index: 0)
-        encoder.setFragmentSamplerState(sampler, index: 0)
+    /// One reusable buffer per particle type. The frame gate prevents a CPU
+    /// write during a GPU read, even if the next display tick arrives early.
+    private final class VertexBatch<Vertex> {
+        var vertices: [Vertex] = []
+        private var buffer: MTLBuffer?
+        private var byteCount: Int { vertices.count * MemoryLayout<Vertex>.stride }
 
-        let byteCount = MemoryLayout<TexturedVertex>.stride * vertices.count
-        if byteCount <= 4096 {
-            vertices.withUnsafeBytes { raw in
-                encoder.setVertexBytes(raw.baseAddress!, length: raw.count, index: 0)
+        func reset() { vertices.removeAll(keepingCapacity: true) }
+
+        func prepare(_ device: MTLDevice) {
+            guard byteCount > 4096 else { return }
+            if (buffer?.length ?? 0) < byteCount {
+                buffer = device.makeBuffer(length: byteCount, options: .storageModeShared)
             }
-        } else {
-            guard let buffer = device.makeBuffer(length: max(byteCount, 1), options: .storageModeShared) else {
-                return
+            guard let buffer else { return }
+            vertices.withUnsafeBytes { bytes in
+                buffer.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
             }
-            vertices.withUnsafeBytes { raw in
-                buffer.contents().copyMemory(from: raw.baseAddress!, byteCount: raw.count)
-            }
-            encoder.setVertexBuffer(buffer, offset: 0, index: 0)
         }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
+
+        func bind(to encoder: MTLRenderCommandEncoder) -> Bool {
+            guard !vertices.isEmpty else { return false }
+            if byteCount <= 4096 {
+                vertices.withUnsafeBytes { bytes in
+                    encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 0)
+                }
+            } else if let buffer {
+                encoder.setVertexBuffer(buffer, offset: 0, index: 0)
+            } else { return false }
+            return true
+        }
     }
 
-    private func drawRing(
-        vertices: [RingVertex],
-        texture: MTLTexture,
-        pipeline: MTLRenderPipelineState,
-        encoder: MTLRenderCommandEncoder
-    ) {
-        guard !vertices.isEmpty else { return }
+    private func draw<Vertex>(_ batch: VertexBatch<Vertex>, texture: MTLTexture,
+                              pipeline: MTLRenderPipelineState, encoder: MTLRenderCommandEncoder) {
+        guard batch.bind(to: encoder) else { return }
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.setFragmentSamplerState(sampler, index: 0)
-
-        let byteCount = MemoryLayout<RingVertex>.stride * vertices.count
-        if byteCount <= 4096 {
-            vertices.withUnsafeBytes { raw in
-                encoder.setVertexBytes(raw.baseAddress!, length: raw.count, index: 0)
-            }
-        } else {
-            guard let buffer = device.makeBuffer(length: max(byteCount, 1), options: .storageModeShared) else {
-                return
-            }
-            vertices.withUnsafeBytes { raw in
-                buffer.contents().copyMemory(from: raw.baseAddress!, byteCount: raw.count)
-            }
-            encoder.setVertexBuffer(buffer, offset: 0, index: 0)
-        }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: batch.vertices.count)
     }
 
     private func updateProjection(view: MTKView) {
@@ -858,7 +817,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let backing = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
             pixelSize = CGSize(width: bounds.width * backing, height: bounds.height * backing)
         }
-        guard pixelSize.width > 0, pixelSize.height > 0 else { return }
+        guard bloomEnabled, pixelSize.width > 0, pixelSize.height > 0 else { return }
 
         // Bloom is soft, so render it at reduced resolution to cut memory/GPU
         // cost (0.5x native normally, 0.25x under GPU pressure).
@@ -879,7 +838,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         bloomLevelCount = iterations
         bloomSampleScale = Float(0.5 + logIterations - iterationFloor)
 
-        if hdrSceneTexture != nil && !bloomDownTextures.isEmpty &&
+        if hdrSceneTexture != nil && bloomDownTextures.count == iterations &&
             sceneSize.width == CGFloat(bloomWidth) && sceneSize.height == CGFloat(bloomHeight) {
             return
         }
@@ -896,6 +855,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         bloomDownTextures.removeAll()
         bloomUpTextures.removeAll()
+        guard hdrSceneTexture != nil else { return }
         var w = bloomWidth
         var h = bloomHeight
         for _ in 0..<bloomLevelCount {
@@ -906,8 +866,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                 mipmapped: false
             )
             levelDesc.usage = [.renderTarget, .shaderRead, .shaderWrite]
-            bloomDownTextures.append(device.makeTexture(descriptor: levelDesc)!)
-            bloomUpTextures.append(device.makeTexture(descriptor: levelDesc)!)
+            guard let down = device.makeTexture(descriptor: levelDesc),
+                  let up = device.makeTexture(descriptor: levelDesc) else {
+                // Never leave a partial pyramid for the next frame to index.
+                bloomDownTextures.removeAll()
+                bloomUpTextures.removeAll()
+                hdrSceneTexture = nil
+                return
+            }
+            bloomDownTextures.append(down)
+            bloomUpTextures.append(up)
             w = max(1, w / 2)
             h = max(1, h / 2)
         }
@@ -959,31 +927,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         attachment.sourceRGBBlendFactor = .one
         attachment.sourceAlphaBlendFactor = .one
         attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
-        attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-
-        return try device.makeRenderPipelineState(descriptor: descriptor)
-    }
-
-    /// Pipeline that adds bloom light on top of the existing frame without
-    /// changing the window alpha.
-    private static func makeAdditivePipeline(
-        device: MTLDevice,
-        vertexFunction: MTLFunction,
-        fragmentFunction: MTLFunction,
-        pixelFormat: MTLPixelFormat
-    ) throws -> MTLRenderPipelineState {
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = vertexFunction
-        descriptor.fragmentFunction = fragmentFunction
-        descriptor.colorAttachments[0].pixelFormat = pixelFormat
-
-        let attachment = descriptor.colorAttachments[0]!
-        attachment.isBlendingEnabled = true
-        attachment.rgbBlendOperation = .add
-        attachment.alphaBlendOperation = .add
-        attachment.sourceRGBBlendFactor = .one
-        attachment.sourceAlphaBlendFactor = .one
-        attachment.destinationRGBBlendFactor = .one
         attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
 
         return try device.makeRenderPipelineState(descriptor: descriptor)

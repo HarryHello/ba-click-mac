@@ -141,7 +141,7 @@ enum L10n {
         "enableEffects": "エフェクトを有効にする",
         "disableEffects": "エフェクトを無効にする",
         "launchAtLogin": "ログイン時に起動",
-        "upToDate": "v%@ は最新です",
+        "upToDate": "%@ は最新です",
         "updateAvailable": "新しいバージョンがあります",
         "autoUpdateCheck": "アップデートを自動確認",
         "autoUpdateCheckHelp": "起動時とパネルを開いたときに確認します",

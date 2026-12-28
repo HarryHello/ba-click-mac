@@ -131,6 +131,15 @@ struct EffectPalette {
 /// One assignment table for the entire app, independent of display and trail lifetime.
 struct PointerColors {
     private var slots: [PointerSource: Int] = [:]
+    private var lastUse: [PointerSource: UInt64] = [:]
+    private var sequence: UInt64 = 0
+
+    mutating func remove(pid: pid_t) {
+        for source in slots.keys where source.pid == Int64(pid) {
+            slots[source] = nil
+            lastUse[source] = nil
+        }
+    }
 
     mutating func route(_ source: PointerSource, app: String?, settings: FXSettings)
         -> (source: PointerSource, slot: PointerSlot) {
@@ -146,8 +155,18 @@ struct PointerColors {
 
     mutating func slot(for source: PointerSource) -> PointerSlot {
         if source == .unknown || source == .system { return .primary }
+        sequence &+= 1
+        lastUse[source] = sequence
         if let existing = slots[source] { return .alternate(existing) }
-        let next = slots.count + 1
+        // Short-lived command-line senders may have no workspace exit event.
+        // Recycle the oldest assignment, keeping other active cursors stable.
+        if slots.count >= 512, let oldest = lastUse.min(by: { $0.value < $1.value })?.key {
+            slots[oldest] = nil
+            lastUse[oldest] = nil
+        }
+        let used = Set(slots.values)
+        var next = 1
+        while used.contains(next) { next += 1 }
         slots[source] = next
         return .alternate(next)
     }

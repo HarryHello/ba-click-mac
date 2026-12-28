@@ -13,25 +13,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let window: NSWindow
         let view: TransparentMTKView
         let renderer: Renderer
-        var screenFrame: NSRect
+        let screenFrame: NSRect
+        let displayID: NSNumber?
+        let backingScale: CGFloat
 
-        init(window: NSWindow, view: TransparentMTKView, renderer: Renderer, screenFrame: NSRect) {
+        init(window: NSWindow, view: TransparentMTKView, renderer: Renderer, screen: NSScreen) {
             self.window = window
             self.view = view
             self.renderer = renderer
-            self.screenFrame = screenFrame
+            screenFrame = screen.frame
+            displayID = screen.deviceDescription[.init("NSScreenNumber")] as? NSNumber
+            backingScale = screen.backingScaleFactor
         }
     }
 
     private var overlays: [Overlay] = []
-    // Primary overlay (overlays[0]) — the display link's view, the HUD's
-    // superview and the settings/debug surface.
-    private var window: NSWindow?
-    private var overlayView: TransparentMTKView?
     private var mouseMonitor: MouseMonitor?
     private var pointerColors = PointerColors()
     private var pendingMoves: [PointerSource: (point: NSPoint, slot: PointerSlot)] = [:]
-    private var renderer: Renderer?
     private var statusLabel: NSTextField?
     private var statusTimer: Timer?
     private var spaceObserver: NSObjectProtocol?
@@ -41,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Quick enable/disable item in the status menu; its label flips with
     /// the master switch.
     private var effectsMenuItem: NSMenuItem?
+    private var openMenuItem: NSMenuItem?
+    private var quitMenuItem: NSMenuItem?
     /// Manual render loop driver: a vsync-synced CADisplayLink. We call
     /// MTKView.draw() ourselves so rendering never depends on the MTKView's
     /// own (fragile) display-link lifecycle.
@@ -51,7 +52,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Set when we intentionally hid+paused the overlay for a fullscreen app,
     /// so recover()/checkStall() don't fight the hidden state.
     private var fullscreenHidden = false
-    private var lastFullscreenState: Bool?
 
     /// Single source of truth for settings (management panel + renderer).
     let store = SettingsStore()
@@ -88,12 +88,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var lastHUDCounters = HUDCounters()
     private var lastOverlayDrawTime: TimeInterval = 0
-    /// True while any drawable still shows content that the simulation has
-    /// already dropped (effects disabled/cleared, particles expired during
-    /// skipped ticks): one final blank repaint is required, or the last
-    /// painted frame — with the particles still visible — lingers forever,
-    /// because the empty-display skip would skip exactly that erase.
-    private var screenDirty = false
     /// Bloom-resolution degradation: when the VISIBLE frame goes stale (EMA of
     /// time-since-last-draw sustained over 100ms, or the pacer degraded) the
     /// bloom/scene textures drop from 0.5x to 0.25x native — glow only. The
@@ -107,7 +101,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let housekeepingInterval: TimeInterval = 0.5
     private static let stallThreshold: TimeInterval = 0.5
 
+    func applicationWillTerminate(_ notification: Notification) {
+        store.flushPendingChanges()
+        stopRenderTimer()
+        statusTimer?.invalidate()
+        clickLoopTimer?.invalidate()
+        if let activityToken { ProcessInfo.processInfo.endActivity(activityToken) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        L10n.language = L10n.Language(rawValue: store.model.language) ?? .system
         setupStatusItem()
 
         guard !NSScreen.screens.isEmpty || NSScreen.main != nil else {
@@ -122,9 +125,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let primaryOverlay = overlays.first else {
             bail("Failed to initialize overlay windows")
         }
-        window = primaryOverlay.window
-        overlayView = primaryOverlay.view
-        renderer = primaryOverlay.renderer
         overlays.forEach { $0.window.orderFrontRegardless() }
 
         self.reapplyTransparency()
@@ -134,7 +134,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // restarts it at the new refresh rate.
         settingsPanel = SettingsPanelController(store: store, updateManager: updateManager)
         currentRenderInterval = 1.0 / Double(max(1, store.model.refreshRate))
-        L10n.language = L10n.Language(rawValue: store.model.language) ?? .system
         store.onChange = { [weak self] in
             guard let self else { return }
             self.applyCurrentSettings()
@@ -175,13 +174,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // Display layout may have changed: realign one overlay with
                 // every attached display.
                 self.updateOverlayGeometry()
-                // Don't fight the intentional hide used for fullscreen apps.
+                self.settingsPanel?.fitToScreen()
+                self.updateFullscreenState()
                 guard !self.fullscreenHidden else { return }
                 self.startRenderTimer()
-                // Recompute fullscreen state immediately (e.g. on app
-                // activation / Space change) instead of waiting for the next
-                // 0.5s housekeeping tick.
-                self.updateFullscreenState()
                 self.reapplyTransparency()
                 self.overlays.forEach { $0.window.orderFrontRegardless() }
             }
@@ -202,10 +198,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         _ = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeScreenNotification,
-            object: window,
-            queue: .main,
-            using: recover
-        )
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let changed = note.object as? NSWindow,
+                  self?.overlays.contains(where: { $0.window === changed }) == true else { return }
+            recover(note)
+        }
         // Every time another app becomes frontmost (including entering
         // fullscreen), re-assert the overlay above it. Fullscreen apps take
         // over a Space; the .fullScreenAuxiliary overlay needs to re-order
@@ -240,9 +239,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.statusTimer = timer
         updateStatus()
 
+        store.pointerApps.onTermination = { [weak self] pid in self?.pointerColors.remove(pid: pid) }
         let monitor = MouseMonitor()
         monitor.start { [weak self] input in
-            guard let self, self.effectsAllowed else { return }
+            guard let self, self.effectsAllowed, !self.fullscreenHidden else { return }
             let app = self.store.pointerApps.identify(input.source)
             guard let effect = input.effect(for: self.store.model) else { return }
             // Assign before coalescing. Dictionary iteration has no arrival order.
@@ -265,7 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // isolation without the cursor trail.
         if getenv("BA_CLICK_LOOP") != nil {
             let loop = Timer(timeInterval: 0.9, repeats: true) { [weak self] _ in
-                guard let self, self.effectsAllowed else { return }
+                guard let self, self.effectsAllowed, !self.fullscreenHidden else { return }
                 guard let screenFrame = NSScreen.main?.frame ?? NSScreen.screens.first?.frame else { return }
                 self.startRenderTimer()
                 self.addClick(at: NSPoint(x: screenFrame.midX, y: screenFrame.midY))
@@ -329,10 +329,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.isPaused = true
         view.enableSetNeedsDisplay = false
 
-        guard let renderer = Renderer(view: view) else { return nil }
-        renderer.applySettings(store.model)
+        guard let renderer = Renderer(view: view, settings: store.model) else { return nil }
         panel.contentView = view
-        return Overlay(window: panel, view: view, renderer: renderer, screenFrame: frame)
+        return Overlay(window: panel, view: view, renderer: renderer, screen: screen)
     }
 
     private func applySettingsToRenderers() {
@@ -369,61 +368,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Keep one transparent overlay aligned with each attached display:
-    /// resize in place when frames merely changed, rebuild when displays were
-    /// added/removed.
-    /// Tear down and recreate one overlay per display. Also the way OUT of
-    /// force-topmost mode: destroyed windows leave the SkyLight space, the
-    /// fresh ones are normal-window-level again.
+    /// Build replacements before retiring the old windows and their display link.
     private func rebuildOverlays(device: MTLDevice) {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
-        let label = statusLabel
-        overlays.forEach { $0.window.orderOut(nil) }
-        overlays = screens.compactMap { makeOverlay(device: device, screen: $0) }
-        guard let primaryOverlay = overlays.first else { return }
-        window = primaryOverlay.window
-        overlayView = primaryOverlay.view
-        renderer = primaryOverlay.renderer
-        if let label {
-            label.removeFromSuperview()
-            label.frame.origin.y = primaryOverlay.screenFrame.height - 50
-            primaryOverlay.view.addSubview(label)
+        let next = screens.compactMap { makeOverlay(device: device, screen: $0) }
+        guard next.count == screens.count, let primary = next.first else {
+            next.forEach { $0.window.close() }
+            return
         }
+        let old = overlays
+        stopRenderTimer()
+        overlays = next
+        topmostDelegated = false
+        if let label = statusLabel {
+            label.removeFromSuperview()
+            label.frame.origin.y = primary.screenFrame.height - 50
+            primary.view.addSubview(label)
+        }
+        old.forEach { $0.window.close() }
         applyTopmostState()
         if !fullscreenHidden {
             overlays.forEach { $0.window.orderFrontRegardless() }
+            startRenderTimer()
         }
     }
 
     private func updateOverlayGeometry() {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return }
-        let frames = screens.map(\.frame)
-        let needsRebuild = frames.count != overlays.count ||
-            zip(frames, overlays.map(\.screenFrame)).contains { !$0.equalTo($1) }
-
-        if needsRebuild, let device = overlays.first?.view.device ?? MTLCreateSystemDefaultDevice() {
+        let changed = screens.count != overlays.count || zip(screens, overlays).contains { screen, overlay in
+            screen.frame != overlay.screenFrame || screen.backingScaleFactor != overlay.backingScale ||
+                (screen.deviceDescription[.init("NSScreenNumber")] as? NSNumber) != overlay.displayID
+        }
+        if changed, let device = overlays.first?.view.device ?? MTLCreateSystemDefaultDevice() {
             rebuildOverlays(device: device)
-            return
-        }
-
-        for (overlay, screen) in zip(overlays, screens) {
-            let frame = screen.frame
-            overlay.screenFrame = frame
-            overlay.window.setFrame(frame, display: true)
-            overlay.view.frame = NSRect(origin: .zero, size: frame.size)
-            overlay.view.bounds = NSRect(origin: .zero, size: frame.size)
-        }
-        if let first = overlays.first {
-            statusLabel?.frame.origin.y = first.screenFrame.height - 50
         }
     }
 
-    /// Watchdog: with the manual render timer, a stall can only happen if the
-    /// main runloop was blocked (Space animation, Mission Control, etc.). If
-    /// the timer is running but no draw callback has fired for >0.5s, force
-    /// one frame immediately and reassert the layer.
     /// Force-topmost must survive sleep and WindowServer state resets: the
     /// SkyLight space assignment is session-scoped and gets dropped when the
     /// system sleeps, silently returning the overlays to their normal
@@ -463,15 +445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard renderDisplayLink != nil else { return }
         let now = CACurrentMediaTime()
         guard now - lastRenderTickTime > Self.stallThreshold else { return }
-        // The display link stopped delivering: rebuild it and force a frame.
         stopRenderTimer()
         startRenderTimer()
-        overlays.forEach {
-            if $0.renderer.particleSystem.hasActiveParticles(),
-               !$0.renderer.isFrameInFlight {
-                $0.view.draw()
-            }
-        }
+        renderTick()
         overlays.forEach { $0.window.orderFrontRegardless() }
         reapplyTransparency()
     }
@@ -488,9 +464,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applySettingsToRenderers()
         syncRenderTimer()
         applyTopmostState()
+        if fullscreenHidden && store.model.showInFullscreen { updateFullscreenState() }
         if !effectsAllowed {
             pendingMoves.removeAll()
             overlays.forEach { $0.renderer.particleSystem.clear() }
+            if overlays.contains(where: { $0.renderer.frame.needsTick }) { startRenderTimer() }
         }
     }
 
@@ -506,7 +484,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 topmostDelegated = true
             }
         } else if topmostDelegated {
-            topmostDelegated = false
             if let device = overlays.first?.view.device ?? MTLCreateSystemDefaultDevice() {
                 rebuildOverlays(device: device)
             }
@@ -523,7 +500,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// (idle -> zero GPU work). Clicks / mouse moves / the click-loop wake it
     /// up again.
     private func startRenderTimer() {
-        guard renderDisplayLink == nil, let overlayView = overlays.first?.view else { return }
+        guard !fullscreenHidden, renderDisplayLink == nil, let overlayView = overlays.first?.view else { return }
+        lastRenderTickTime = CACurrentMediaTime()
+        lastOverlayDrawTime = 0
         overlays.forEach { $0.view.isPaused = true }
         let link = overlayView.displayLink(target: self, selector: #selector(renderTick))
         link.preferredFrameRateRange = frameRateRange(for: store.model.refreshRate)
@@ -563,48 +542,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         pendingMoves.removeAll(keepingCapacity: true)
-        // Skipped draws only delay the repaint; the accumulated trail points
-        // are all rendered on the next draw, so nothing is lost. Per-display:
-        // empty displays skip their whole pipeline. And a display whose
-        // previous frame is still executing is skipped too — waiting in
-        // `currentDrawable` would freeze the main thread (and sampling) for
-        // up to ~1s under GPU contention.
-        var drewContent = false
-        if drawNow {
-            for overlay in overlays {
-                guard overlay.renderer.particleSystem.hasActiveParticles() else {
-                    hudEmptySkips += 1
-                    continue
-                }
-                guard !overlay.renderer.isFrameInFlight else {
-                    hudInFlightSkips += 1
-                    continue
-                }
+        if !drawNow { hudPacerSkips += 1 }
+        for overlay in overlays {
+            let renderer = overlay.renderer
+            let active = renderer.particleSystem.hasActiveParticles()
+            switch renderer.frame.action(active: active, paced: drawNow) {
+            case .idle:
+                hudEmptySkips += 1
+            case .wait:
+                if renderer.frame.inFlight { hudInFlightSkips += 1 }
+            case .draw, .clear:
                 overlay.view.draw()
-                lastOverlayDrawTime = now
-                hudDraws += 1
-                drewContent = true
-            }
-        } else {
-            hudPacerSkips += 1
-        }
-
-        // When content just vanished (effects disabled, expired during
-        // skipped ticks), paint one final blank frame — otherwise the last
-        // frame with the particles would linger on the drawable forever.
-        if drewContent {
-            screenDirty = true
-        } else if screenDirty {
-            var clearedAll = true
-            for overlay in overlays {
-                if overlay.renderer.isFrameInFlight {
-                    clearedAll = false
-                    continue
+                if renderer.frame.inFlight {
+                    lastOverlayDrawTime = now
+                    hudDraws += 1
                 }
-                overlay.view.draw()
-                hudDraws += 1
             }
-            if clearedAll { screenDirty = false }
         }
 
         // Render-scale pressure: sustained visible staleness (>100ms EMA) or
@@ -619,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overlay.renderer.refreshBloomResolution()
         }
         // Nothing left on any screen -> stop until the next interaction.
-        if !overlays.contains(where: { $0.renderer.particleSystem.hasActiveParticles() }) {
+        if !overlays.contains(where: { $0.renderer.frame.needsTick || $0.renderer.particleSystem.hasActiveParticles() }) {
             stopRenderTimer()
         }
     }
@@ -642,23 +595,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ///  - showInFullscreen=false: when a fullscreen app is active, hide + stop
     ///    rendering so no GPU work happens behind it; resume on desktop.
     private func updateFullscreenState() {
-        guard let renderer else { return }
-        // When we always keep the overlay over fullscreen apps (the default),
-        // there is nothing to hide or resume — skip the window-list polling.
-        if renderer.settings.showInFullscreen { return }
-        let fullscreen = isFullscreenAppActive()
-        if fullscreen == lastFullscreenState { return }
-        lastFullscreenState = fullscreen
-
+        let fullscreen = !store.model.showInFullscreen && isFullscreenAppActive()
+        guard fullscreen != fullscreenHidden else { return }
+        fullscreenHidden = fullscreen
         if fullscreen {
-            fullscreenHidden = true
             stopRenderTimer()
+            pendingMoves.removeAll()
+            overlays.forEach { $0.renderer.particleSystem.clear() }
             // alphaValue as well as orderOut: in force-topmost mode the
             // windows live in a SkyLight space that may ignore ordering.
             overlays.forEach { $0.window.alphaValue = 0 }
             overlays.forEach { $0.window.orderOut(nil) }
         } else {
-            fullscreenHidden = false
             startRenderTimer()
             overlays.forEach {
                 $0.window.alphaValue = 1
@@ -674,8 +622,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// bounds). Bounds/layer need no screen-recording permission (only names
     /// do).
     private func isFullscreenAppActive() -> Bool {
-        let screenFrames = NSScreen.screens.map(\.frame)
-        guard !screenFrames.isEmpty else { return false }
+        // CGWindow bounds use a top-left origin, unlike NSScreen.frame.
+        let screenFrames = NSScreen.screens.compactMap { screen -> CGRect? in
+            guard let id = screen.deviceDescription[.init("NSScreenNumber")] as? NSNumber else { return nil }
+            return CGDisplayBounds(id.uint32Value)
+        }
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly], kCGNullWindowID
         ) as? [[String: Any]] else { return false }
@@ -688,14 +639,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let layer = info[kCGWindowLayer as String] as? Int,
                   layer == 0 else { continue }
             guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
-                  let w = bounds["Width"] as? Double,
-                  let h = bounds["Height"] as? Double else { continue }
-            let coversAnyScreen = screenFrames.contains { frame in
-                w >= frame.width * 0.97 && h >= frame.height * 0.97
-            }
-            if coversAnyScreen {
-                return true
-            }
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+            if screenFrames.contains(where: { ScreenGeometry.isFullscreen(rect, on: $0) }) { return true }
         }
         return false
     }
@@ -723,7 +668,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if lastOverlayDrawTime > 0 {
             drawAgeText = String(format: "%.0f", (now - lastOverlayDrawTime) * 1000)
         }
-        let bloomState = renderer.map { $0.bloomEnabled ? "ON" : "OFF" } ?? "?"
+        let bloomState = overlays.first?.renderer.bloomEnabled == true ? "ON" : "OFF"
         label.stringValue = String(
             format: "tick=%d/s draw=%d/s skip(pacer=%d inflight=%d empty=%d) deg=%d bloomRes=%.2f drawAge=%@ms | bloom=%@ trail=%d",
             rate(hudTicks, prev.ticks),
@@ -735,7 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overlays.first?.renderer.bloomResolutionScale ?? 0.5,
             drawAgeText,
             bloomState,
-            renderer?.particleSystem.trailPointCount ?? 0
+            overlays.reduce(0) { $0 + $1.renderer.particleSystem.trailPointCount }
         )
     }
 
@@ -777,6 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(openPanel(_:)),
             keyEquivalent: "o"
         )
+        openMenuItem = openItem
         openItem.target = self
         menu.addItem(openItem)
         menu.addItem(.separator())
@@ -785,6 +731,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
+        quitMenuItem = quitItem
         quitItem.target = NSApp
         menu.addItem(quitItem)
         // Refresh the toggle label every time the menu opens.
@@ -799,6 +746,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Keep the quick-toggle label in sync with the current state.
     func menuNeedsUpdate(_ menu: NSMenu) {
+        openMenuItem?.title = L10n.t("openPanel")
+        quitMenuItem?.title = L10n.t("quit")
         effectsMenuItem?.title = store.model.enabled
             ? L10n.t("disableEffects")
             : L10n.t("enableEffects")

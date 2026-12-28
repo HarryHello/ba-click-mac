@@ -9,6 +9,8 @@ import Foundation
 struct FXSettings: Codable {
     // Tuned "best" defaults, kept as single-source constants shared by both
     // the default init and the lenient JSON decoder.
+    // Only the custom editor is bounded. Further pointers use generated hues.
+    static let customColorRange = 1...256
     static let defaultThemeColor = ThemeColor.classic
     static let defaultAutomaticPointerColors = true
     static let defaultTintedRings = false
@@ -122,8 +124,18 @@ struct FXSettings: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         themeColor = (try? c.decode(ThemeColor.self, forKey: .themeColor)) ?? Self.defaultThemeColor
         automaticPointerColors = try c.decodeIfPresent(Bool.self, forKey: .automaticPointerColors) ?? Self.defaultAutomaticPointerColors
-        pointerColors = (try? c.decode([Int: ThemeColor].self, forKey: .pointerColors)) ?? [:]
-        pointerRules = (try? c.decode([String: PointerRule].self, forKey: .pointerRules)) ?? [:]
+        if let colors = try? c.decode([String: Entry<ThemeColor>].self, forKey: .pointerColors) {
+            for (key, entry) in colors {
+                guard let index = Int(key), key == String(index), Self.customColorRange.contains(index),
+                      let color = entry.value else { continue }
+                pointerColors[index] = color
+            }
+        }
+        if let rules = try? c.decode([String: Entry<PointerRule>].self, forKey: .pointerRules) {
+            for (id, entry) in rules where !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                pointerRules[id] = entry.value
+            }
+        }
         tintedRings = try c.decodeIfPresent(Bool.self, forKey: .tintedRings) ?? Self.defaultTintedRings
         diskScale = try c.decodeIfPresent(Float.self, forKey: .diskScale) ?? Self.defaultDiskScale
         ringScale = try c.decodeIfPresent(Float.self, forKey: .ringScale) ?? Self.defaultRingScale
@@ -154,6 +166,12 @@ struct FXSettings: Codable {
         refreshRate = try c.decodeIfPresent(Int.self, forKey: .refreshRate) ?? Self.defaultRefreshRate
     }
 
+    /// Keep valid siblings when a hand-edited dictionary entry is malformed.
+    private struct Entry<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: Decoder) { value = try? Value(from: decoder) }
+    }
+
     /// Coding keys double as the single source for the "known keys" set used by
     /// unknown-key warnings, so adding a field can't leave the list stale.
     private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -172,22 +190,24 @@ struct FXSettings: Codable {
 
     static func load() -> FXSettings {
         let candidates = FXSettings.candidateURLs()
-        for url in candidates {
+        var visited = Set<URL>()
+        for url in candidates where visited.insert(url).inserted {
             guard let data = try? Data(contentsOf: url) else { continue }
             guard let decoded = try? JSONDecoder().decode(FXSettings.self, from: data) else {
-                dlog("[settings] WARNING: could not parse \(url.path) — using defaults")
+                dlog("[settings] WARNING: could not parse \(url.path) — skipping file")
                 continue
             }
             FXSettings.warnUnknownKeys(in: data, url: url)
             return decoded
         }
         let defaults = FXSettings()
-        if let url = candidates.first {
+        if !candidates.contains(where: { FileManager.default.fileExists(atPath: $0.path) }),
+           let url = candidates.first {
             // Write a template so the user can find and edit it.
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             if let data = try? encoder.encode(defaults) {
-                try? data.write(to: url)
+                try? data.write(to: url, options: .atomic)
             }
         }
         return defaults

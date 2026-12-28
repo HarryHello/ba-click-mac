@@ -48,7 +48,7 @@ final class UpdateManager: ObservableObject {
     /// network / timeout). Never throws — failures surface as `.failed`
     /// (or back to `.idle` when `silent`).
     func checkForUpdates(silent: Bool = false) {
-        guard state != .checking else { return }
+        guard state != .checking, state != .downloading, state != .installing else { return }
         state = .checking
         lastCheckDate = Date()
         latestVersion = nil
@@ -117,8 +117,8 @@ final class UpdateManager: ObservableObject {
         request.timeoutInterval = 8
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("BA-Click-mac/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
-        let task = session.dataTask(with: request) { [weak self] data, _, error in
-            if let data, error == nil,
+        let task = session.dataTask(with: request) { [weak self] data, response, error in
+            if let data, error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                object["tag_name"] as? String != nil {
                 completion(object)
@@ -188,12 +188,19 @@ final class UpdateManager: ObservableObject {
         var request = URLRequest(url: urls[index])
         request.timeoutInterval = 30
         request.setValue("BA-Click-mac/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
-        let task = session.downloadTask(with: request) { [weak self] tempURL, _, error in
+        downloadProgress = 0
+        let task = session.downloadTask(with: request) { [weak self] tempURL, response, error in
+            // URLSession removes its file as soon as this callback returns.
+            let dmg = error == nil ? Self.stageDownload(tempURL, response: response) : nil
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self else {
+                    if let dmg { try? FileManager.default.removeItem(at: dmg) }
+                    return
+                }
                 self.progressObservation = nil
-                if let tempURL, error == nil {
-                    self.installFromDMG(at: tempURL, currentApp: currentApp)
+                self.downloadTask = nil
+                if let dmg {
+                    self.installFromDMG(at: dmg, currentApp: currentApp)
                 } else {
                     self.downloadDMG(urls: urls, index: index + 1, currentApp: currentApp)
                 }
@@ -206,6 +213,28 @@ final class UpdateManager: ObservableObject {
         }
         downloadTask = task
         task.resume()
+    }
+
+    /// Release DMGs are compressed UDIF images. Check the trailer so a
+    /// proxy's HTTP 200 error page cannot terminate the fallback chain.
+    static func stageDownload(_ file: URL?, response: URLResponse?) -> URL? {
+        guard let file, let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.mimeType != "text/html" else { return nil }
+        let fm = FileManager.default
+        let target = fm.temporaryDirectory.appendingPathComponent("BA-Click-\(UUID().uuidString).dmg")
+        do {
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let size = try handle.seekToEnd()
+            guard size > 512 else { return nil }
+            try handle.seek(toOffset: size - 512)
+            guard try handle.read(upToCount: 4) == Data("koly".utf8) else { return nil }
+            try fm.moveItem(at: file, to: target)
+            return target
+        } catch {
+            dlog("[update] unable to stage download: \(error)")
+            return nil
+        }
     }
 
     // MARK: - Auto-update internals
@@ -232,23 +261,10 @@ final class UpdateManager: ObservableObject {
 
     /// Mount the (already downloaded) DMG, locate the app inside, and hand the
     /// replacement + relaunch off to a detached helper script.
-    private func installFromDMG(at tempURL: URL, currentApp: String) {
+    private func installFromDMG(at dmgURL: URL, currentApp: String) {
         let fm = FileManager.default
-
-        // URLSession manages tempURL's lifetime; copy to a stable location.
-        let dmgURL = fm.temporaryDirectory
-            .appendingPathComponent("BA-Click-\(AppInfo.version)-\(AppInfo.archSuffix)-update.dmg")
-        do {
-            if fm.fileExists(atPath: dmgURL.path) {
-                try? fm.removeItem(at: dmgURL)
-            }
-            try fm.copyItem(at: tempURL, to: dmgURL)
-        } catch {
-            state = .failed(L10n.t("updateDownloadFailed"))
-            openReleases()
-            return
-        }
-
+        var handedOff = false
+        defer { if !handedOff { try? fm.removeItem(at: dmgURL) } }
         guard let mount = mountDMG(at: dmgURL) else {
             state = .failed(L10n.t("updateMountFailed"))
             openReleases()
@@ -272,7 +288,7 @@ final class UpdateManager: ObservableObject {
             return
         }
 
-        spawnDetached(
+        guard spawnDetached(
             helperURL,
             args: [
                 String(ProcessInfo.processInfo.processIdentifier),
@@ -283,7 +299,13 @@ final class UpdateManager: ObservableObject {
                 logURL.path,
                 helperURL.path
             ]
-        )
+        ) else {
+            detachDMG(mount)
+            try? fm.removeItem(at: helperURL)
+            fallbackToReleases()
+            return
+        }
+        handedOff = true
         state = .installing
         // Give the panel a moment to paint "正在更新…" before we quit.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -298,7 +320,7 @@ final class UpdateManager: ObservableObject {
         process.arguments = ["attach", "-nobrowse", "-readonly", "-plist", url.path]
         let outPipe = Pipe()
         process.standardOutput = outPipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()
@@ -411,19 +433,21 @@ final class UpdateManager: ObservableObject {
     /// Launch the helper detached from this process so it survives the app
     /// quitting. The script is invoked via `/bin/sh -c` with `nohup … &`, so
     /// it is fully decoupled from our process/lifetime and stdout/stderr pipes.
-    private func spawnDetached(_ script: URL, args: [String]) {
+    private func spawnDetached(_ script: URL, args: [String]) -> Bool {
         let quoted = ([script.path] + args).map { arg -> String in
             let escaped = arg.replacingOccurrences(of: "'", with: "'\\''")
             return "'\(escaped)'"
         }
-        let command = "nohup /bin/sh \(quoted.joined(separator: " ")) >/dev/null 2>&1 &"
+        let command = "nohup /bin/bash \(quoted.joined(separator: " ")) >/dev/null 2>&1 &"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", command]
         do {
             try process.run()
+            return true
         } catch {
             dlog("[update] could not spawn helper: \(error)")
+            return false
         }
     }
 

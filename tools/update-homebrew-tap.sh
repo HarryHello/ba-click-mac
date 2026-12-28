@@ -4,19 +4,19 @@
 # DMGs, then commits + pushes the tap.
 #
 # Usage: ./tools/update-homebrew-tap.sh [version]
-#   version defaults to the VERSION in build.sh. Expects
+#   version defaults to Resources/Version.txt. Expects
 #   build/release/BA-Click-<version>-arm64.dmg and -x64.dmg to exist (run
 #   ./build.sh --release first) and TAP_DIR (default ~/Development/homebrew-tap)
 #   to be a clone of https://github.com/HarryHello/homebrew-tap.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-$(sed -n 's/^VERSION="${BA_CLICK_VERSION:-\(.*\)}"$/\1/p' build.sh)}"
+VERSION="${1:-$(cat Resources/Version.txt)}"
 TAP_DIR="${TAP_DIR:-$HOME/Development/homebrew-tap}"
 ARM_DMG="build/release/BA-Click-$VERSION-arm64.dmg"
 X64_DMG="build/release/BA-Click-$VERSION-x64.dmg"
 
-[ -n "$VERSION" ] || { echo "could not read VERSION from build.sh" >&2; exit 1; }
+[ -n "$VERSION" ] || { echo "could not read Resources/Version.txt" >&2; exit 1; }
 [ -f "$ARM_DMG" ] || { echo "missing $ARM_DMG (run ./build.sh --release first)" >&2; exit 1; }
 [ -f "$X64_DMG" ] || { echo "missing $X64_DMG (run ./build.sh --release first)" >&2; exit 1; }
 [ -d "$TAP_DIR/.git" ] || { echo "tap clone not found at $TAP_DIR (set TAP_DIR or clone https://github.com/HarryHello/homebrew-tap)" >&2; exit 1; }

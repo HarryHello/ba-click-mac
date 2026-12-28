@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -19,3 +19,9 @@ jobs:
 
       - name: Build app bundle
         run: ./build.sh --app
+
+      - name: Optimized tests
+        run: ./test.sh -O
+
+      - name: Compile optimized arm64 and x86_64 targets
+        run: ./build.sh --check-release

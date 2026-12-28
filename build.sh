@@ -2,11 +2,12 @@
 # Build the ba-click-mac overlay.
 #   ./build.sh            -> command-line binary at .build/ba-click-mac
 #   ./build.sh --app      -> double-clickable app bundle at build/BaClickMac.app
+#   ./build.sh --check-release -> compile both optimized targets without signing
 #   ./build.sh --release  -> signed arm64 + x64 DMGs at build/release/
 #
 # Release signing uses the local self-signed identity "BA Click Mac Signing"
 # (override with BA_CLICK_SIGN_IDENTITY) and the version from BA_CLICK_VERSION
-# (default 0.1.0). DMGs are NOT notarized — self-signed certificates cannot be
+# (default Resources/Version.txt). DMGs are NOT notarized — self-signed certificates cannot be
 # notarized, so first launch shows the standard "unidentified developer"
 # prompt on other machines (right-click -> Open to bypass).
 #
@@ -17,12 +18,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="${BA_CLICK_VERSION:-1.0.0}"
+VERSION="${BA_CLICK_VERSION:-$(cat Resources/Version.txt)}"
 SIGN_IDENTITY="${BA_CLICK_SIGN_IDENTITY:-BA Click Mac Signing}"
-# macOS 14 is the floor: the primary render driver is a CADisplayLink
-# (the macOS 13 Timer fallback stays in the code but is no longer a target).
+# The manual CADisplayLink driver requires macOS 14.
 DEPLOY_TARGET="14.0"
-FRAMEWORKS="-framework AppKit -framework Metal -framework MetalKit -framework MetalPerformanceShaders -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ServiceManagement"
+FRAMEWORKS="-framework AppKit -framework Metal -framework MetalKit -framework CoreGraphics -framework QuartzCore -framework IOKit -framework ServiceManagement"
 
 MODE="${1:-}"
 
@@ -60,10 +60,21 @@ write_info_plist() {
 EOF
 }
 
+compile_optimized() {
+  local triple="$1" output="$2"
+  swiftc -O \
+    -target "$triple-apple-macos$DEPLOY_TARGET" \
+    -module-cache-path ".build/module-cache-$triple" \
+    -o "$output" \
+    Sources/BaClickMac/*.swift \
+    $FRAMEWORKS
+}
+
 case "$MODE" in
   "")
     mkdir -p .build/Resources
     cp Resources/* .build/Resources/
+    printf '%s\n' "$VERSION" > .build/Resources/Version.txt
     swiftc \
       -module-cache-path .build/module-cache \
       -o .build/ba-click-mac \
@@ -78,15 +89,19 @@ case "$MODE" in
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp Resources/* "$APP/Contents/Resources/"
-    swiftc \
-      -module-cache-path .build/module-cache \
-      -o "$APP/Contents/MacOS/BaClickMac" \
-      Sources/BaClickMac/*.swift \
-      $FRAMEWORKS
+    compile_optimized "$(uname -m)" "$APP/Contents/MacOS/BaClickMac"
     write_info_plist "$APP"
     codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
     echo "✅ Built $APP"
     echo "Run with: open $APP"
+    ;;
+
+  --check-release)
+    mkdir -p .build/check-release
+    for triple in arm64 x86_64; do
+      compile_optimized "$triple" ".build/check-release/$triple"
+      lipo -verify_arch "$triple" ".build/check-release/$triple"
+    done
     ;;
 
   --release)
@@ -125,12 +140,7 @@ case "$MODE" in
       mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
       cp Resources/* "$APP/Contents/Resources/"
       echo "⚙️  Building $ARCH ($TRIPLE-apple-macos$DEPLOY_TARGET)..."
-      swiftc \
-        -target "$TRIPLE-apple-macos$DEPLOY_TARGET" \
-        -module-cache-path ".build/module-cache-$ARCH" \
-        -o "$APP/Contents/MacOS/BaClickMac" \
-        Sources/BaClickMac/*.swift \
-        $FRAMEWORKS
+      compile_optimized "$TRIPLE" "$APP/Contents/MacOS/BaClickMac"
       write_info_plist "$APP"
       echo "✍️  Signing $ARCH app..."
       # ${arr[@]+…} keeps bash 3.2 happy: an empty SIGN_ARGS expands to
@@ -200,7 +210,7 @@ APPLESCRIPT
 
   *)
     echo "Unknown mode: $MODE" >&2
-    echo "Usage: ./build.sh [--app|--release]" >&2
+    echo "Usage: ./build.sh [--app|--release|--check-release]" >&2
     exit 1
     ;;
 esac

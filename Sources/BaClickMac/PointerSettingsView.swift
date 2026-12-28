@@ -6,7 +6,6 @@ struct PointerSettingsView: View {
     let edit: (PointerSlot) -> Void
     let dismissWheel: () -> Void
     @State private var showApps = false
-    @State private var expandedCount = 0
 
     private var appIDs: [String] {
         Set(apps.names.keys).union(store.model.pointerRules.keys).sorted {
@@ -56,14 +55,15 @@ struct PointerSettingsView: View {
                             colorRow(index)
                             Divider()
                         }
-                        Button {
-                            expandedCount = rowCount + 1
-                            edit(.alternate(expandedCount))
-                        } label: {
-                            Label(L10n.t("addPointerColor"), systemImage: "plus")
+                        if rowCount < FXSettings.customColorRange.upperBound {
+                            Button {
+                                edit(.alternate(rowCount + 1))
+                            } label: {
+                                Label(L10n.t("addPointerColor"), systemImage: "plus")
+                            }
+                            .buttonStyle(.link)
+                            .padding(.vertical, 12)
                         }
-                        .buttonStyle(.link)
-                        .padding(.vertical, 12)
                     }
                 }
                 .disabled(!store.model.automaticPointerColors)
@@ -74,7 +74,7 @@ struct PointerSettingsView: View {
     }
 
     private var rowCount: Int {
-        max(4, expandedCount, store.model.pointerColors.keys.max() ?? 0)
+        max(4, store.model.pointerColors.keys.max() ?? 0)
     }
 
     private func colorRow(_ index: Int) -> some View {

@@ -35,6 +35,12 @@ final class ScreenGeometry {
         return nearest?.index
     }
 
+    static func isFullscreen(_ window: CGRect, on display: CGRect) -> Bool {
+        guard !display.isEmpty else { return false }
+        let coverage = window.intersection(display)
+        return coverage.width >= display.width * 0.97 && coverage.height >= display.height * 0.97
+    }
+
     private static func contains(_ point: NSPoint, in frame: NSRect) -> Bool {
         point.x >= frame.minX && point.x <= frame.maxX &&
             point.y >= frame.minY && point.y <= frame.maxY

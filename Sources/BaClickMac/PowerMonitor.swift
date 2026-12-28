@@ -11,6 +11,10 @@ final class PowerMonitor {
 
     private var runLoopSource: CFRunLoopSource?
 
+    deinit {
+        if let runLoopSource { CFRunLoopSourceInvalidate(runLoopSource) }
+    }
+
     /// True on AC power; false on battery. No power sources at all (desktops,
     /// or IOKit unavailable) counts as AC so effects are never suppressed.
     static var isOnACPower: Bool {

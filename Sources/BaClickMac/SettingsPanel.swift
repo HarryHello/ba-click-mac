@@ -206,6 +206,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
     private let store: SettingsStore
     private let updates: UpdateManager
     private var panel: NSPanel?
+    private var preferredHeight: CGFloat = 0
     private var pointers: NSPanel?
     private var editing: PointerSlot?
     var previewSlot: PointerSlot? {
@@ -227,17 +228,15 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         )
         let fullPanel = NSHostingView(rootView: content)
         let contentFitting = fullPanel.fittingSize
+        preferredHeight = contentFitting.height + 10
         let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 12
         let size = NSSize(
             width: max(Self.minPanelWidth, contentFitting.width),
             height: min(contentFitting.height + 10, maxHeight)
         )
-        let hosting: NSView
-        if contentFitting.height > maxHeight {
-            hosting = NSHostingView(rootView: ScrollView { content }.frame(width: size.width, height: size.height))
-        } else {
-            hosting = fullPanel
-        }
+        // Keep scrolling available if a smaller display becomes primary later.
+        let hosting = NSHostingView(rootView: ScrollView { content }.frame(width: size.width))
+        hosting.sizingOptions = []
         let contentRect = NSRect(x: 0, y: 0, width: size.width, height: size.height)
 
         let panel = NSPanel(
@@ -321,8 +320,23 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
+    func windowDidChangeScreen(_ notification: Notification) {
+        if notification.object as? NSPanel === panel { fitToScreen() }
+    }
+
+    func fitToScreen() {
+        guard let panel, let screen = panel.screen ?? NSScreen.main else { return }
+        var frame = panel.frame
+        let height = min(preferredHeight, screen.visibleFrame.height - 12)
+        guard abs(frame.height - height) > 0.5 else { return }
+        frame.origin.y = max(screen.visibleFrame.minY, min(frame.maxY, screen.visibleFrame.maxY) - height)
+        frame.size.height = height
+        panel.setFrame(frame, display: panel.isVisible)
+    }
+
     func show() {
         guard let panel else { return }
+        fitToScreen()
         // Place just below the menu bar, near the top-right (where the status
         // item lives), on the current screen.
         let screen = panel.screen ?? NSScreen.main
@@ -406,6 +420,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
     }
 
     private func syncPicker() {
+        panel?.title = L10n.t("panelTitle")
         pointers?.title = L10n.t("pointerSettings")
         guard let slot = previewSlot else { return }
         switch slot {
@@ -417,7 +432,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         }
         let color = store.model.pointerColor(slot)
         let picker = NSColorPanel.shared
-        if ThemeColor(Color(nsColor: picker.color)) != color {
+        if ThemeColor(nsColor: picker.color) != color {
             editing = nil
             picker.color = NSColor(color.color)
             editing = slot
@@ -425,7 +440,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
     }
 
     @objc private func colorChanged(_ picker: NSColorPanel) {
-        guard let slot = editing, let color = ThemeColor(Color(nsColor: picker.color)),
+        guard let slot = editing, let color = ThemeColor(nsColor: picker.color),
               color != store.model.pointerColor(slot) else { return }
         store.setColor(color, for: slot)
     }

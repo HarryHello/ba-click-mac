@@ -395,7 +395,7 @@ func testSettingsStore() {
 
     // persist writes JSON to the cwd settings.json (persistURL picks it).
     try? "{}".write(to: tmp.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
-    store.persist()
+    store.flushPendingChanges()
     guard let data = try? Data(contentsOf: tmp.appendingPathComponent("settings.json")),
           let roundtrip = try? JSONDecoder().decode(FXSettings.self, from: data) else {
         expect(false, "persist wrote readable JSON")
@@ -612,9 +612,13 @@ func testSingleInstanceLock() {
 func testUpToDateLabel() {
     // The label must show the RUNNING version: a beta build (newer than the
     // release feed) previously displayed the feed's older release number.
-    let label = L10n.upToDateLabel(currentVersion: "0.3.0-beta1")
-    expect(label.contains("v0.3.0-beta1"), "up-to-date label shows the running version")
-    expect(!label.contains("vv"), "up-to-date label has exactly one 'v' prefix")
+    let original = L10n.language
+    defer { L10n.language = original }
+    for lang in [L10n.Language.zh, .en, .ja] {
+        L10n.language = lang
+        let label = L10n.upToDateLabel(currentVersion: "0.3.0-beta1")
+        expect(label.hasPrefix("v0.3.0-beta1"), "single version prefix for \(lang)")
+    }
 }
 
 // MARK: - Automatic update check throttling (pure)
@@ -750,6 +754,16 @@ func testFXSettings() {
     let loaded3 = FXSettings.load()
     expect(loaded3.trailScale == 2.2, "invalid JSON falls back to defaults")
 
+    expect((try? String(contentsOf: settingsURL, encoding: .utf8)) == "{not json", "launch preserves malformed input")
+    let recovered = SettingsStore()
+    recovered.binding(\.trailScale).wrappedValue = 2.5
+    recovered.flushPendingChanges()
+    let backups = try! FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)
+        .filter { $0.lastPathComponent.contains("settings.json.invalid-") }
+    expect(backups.count == 1 && (try? String(contentsOf: backups[0], encoding: .utf8)) == "{not json",
+           "first edit preserves the original before atomic replacement")
+    expect(FXSettings.load().trailScale == 2.5, "quit flush writes pending edit")
+
     // 0.2.1 toggles decode from a minimal file and round-trip through encode.
     let fragment = Data(#"{"powerConnectedOnly": true, "autoUpdateCheck": false}"#.utf8)
     let decoded = try! JSONDecoder().decode(FXSettings.self, from: fragment)
@@ -789,6 +803,102 @@ func testFXSettings() {
         .appendingPathComponent("settings.json")
     expect(FXSettings.persistURL() == expectedCwdURL, "persistURL prefers existing cwd file")
 }
+
+func testDisplayFrames() {
+    var left = DisplayFrameState()
+    var right = DisplayFrameState()
+    expect(left.action(active: false, paced: true) == .idle && !left.needsTick, "clean screen sleeps")
+    expect(left.action(active: true, paced: true) == .draw, "active display draws")
+    left.submit(hasContent: true)
+    expect(left.action(active: false, paced: true) == .wait && left.needsTick, "disable during GPU work keeps ticking")
+    left.complete(success: true)
+    expect(left.action(active: true, paced: false) == .wait, "pacer skip never triggers a second draw")
+    right.submit(hasContent: true)
+    right.complete(success: true)
+    expect(left.action(active: false, paced: false) == .clear && right.action(active: true, paced: false) == .wait,
+           "only the expired screen needs a blank frame")
+    left.submit(hasContent: false)
+    expect(left.needsTick && left.action(active: false, paced: true) == .wait, "wait for erase completion")
+    left.complete(success: false)
+    expect(left.action(active: false, paced: true) == .clear, "failed erase retries")
+    left.submit(hasContent: false)
+    left.complete(success: true)
+    expect(!left.needsTick && right.needsTick, "screens sleep independently")
+    right.submit(hasContent: false)
+    right.complete(success: true)
+    expect(!right.needsTick, "natural expiry can finish with an already blank frame")
+
+    let small = CGRect(x: -1280, y: 100, width: 1280, height: 800)
+    expect(!ScreenGeometry.isFullscreen(CGRect(x: 0, y: 0, width: 1500, height: 900), on: small),
+           "a large window on another display does not hide effects")
+    expect(ScreenGeometry.isFullscreen(small, on: small), "negative display origins work")
+    var settings = FXSettings()
+    for value: Float in [0, 0.5, 1, 2] {
+        settings.clickBrightness = value
+        expect(approx(Renderer.clickEmission(settings, sceneTarget: true), value * settings.clickBloomStrength),
+               "HDR click brightness scales through zero")
+        expect(approx(Renderer.clickEmission(settings, sceneTarget: false), max(value, 1)),
+               "visible core stays colored at low brightness")
+    }
+}
+
+func testPartialPointerSettings() {
+    let json = ##"""
+    {"pointerColors":{"1":"#ABCDEF","2":"bad","3":42,"-1":"#FF0000","0":"#112233","999999":"#123456","4":"#112233"},
+     "pointerRules":{"test.one":"primary","test.two":"#123456","bad":"oops","bad2":false,"":"primary"}}
+    """##
+    let model = try! JSONDecoder().decode(FXSettings.self, from: Data(json.utf8))
+    expect(model.pointerColors == [1: ThemeColor(0xABCDEF), 4: ThemeColor(0x112233)], "keep valid colors and reject invalid indices")
+    expect(model.pointerRules == ["test.one": .primary, "test.two": .fixed(ThemeColor(0x123456))],
+           "malformed app rules leave siblings intact")
+    var assignment = PointerColors()
+    let first = PointerSource(pid: 99, state: 0)
+    _ = assignment.slot(for: first)
+    var stable = true
+    for pid in 100...620 {
+        _ = assignment.slot(for: PointerSource(pid: Int64(pid), state: 0))
+        if assignment.slot(for: first) != .alternate(1) { stable = false }
+    }
+    expect(stable, "active assignment survives transient senders")
+    assignment.remove(pid: 99)
+    expect(assignment.slot(for: PointerSource(pid: 901, state: 0)) == .alternate(1), "terminated source releases its slot")
+}
+
+func testDownloadStaging() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+    let source = tmp.appendingPathComponent("download")
+    func response(_ status: Int, _ mime: String = "application/octet-stream") -> HTTPURLResponse {
+        HTTPURLResponse(url: URL(string: "https://example.invalid/test.dmg")!, statusCode: status,
+                        httpVersion: "HTTP/1.1", headerFields: ["Content-Type": mime])!
+    }
+    try Data(repeating: 65, count: 1024).write(to: source)
+    expect(UpdateManager.stageDownload(source, response: response(200)) == nil, "200 with non-image content falls back")
+    var image = Data(repeating: 0, count: 1024)
+    image.replaceSubrange(512..<516, with: "koly".utf8)
+    if let path = ProcessInfo.processInfo.environment["BA_TEST_DMG"] {
+        image = try Data(contentsOf: URL(fileURLWithPath: path))
+    }
+    try image.write(to: source)
+    for status in [403, 502, 206] {
+        expect(UpdateManager.stageDownload(source, response: response(status)) == nil, "HTTP \(status) is rejected")
+    }
+    expect(UpdateManager.stageDownload(source, response: response(200, "text/html")) == nil, "HTML proxy response rejected")
+    expect(UpdateManager.stageDownload(source, response: nil) == nil, "requires HTTP status")
+    guard let staged = UpdateManager.stageDownload(source, response: response(200)) else {
+        expect(false, "stage valid DMG")
+        return
+    }
+    defer { try? fm.removeItem(at: staged) }
+    expect(!fm.fileExists(atPath: source.path) && (try? Data(contentsOf: staged)) == image,
+           "moved image survives URLSession cleanup")
+}
+
+testDisplayFrames()
+testPartialPointerSettings()
+try testDownloadStaging()
 
 testBAEval()
 testParticleSystem()

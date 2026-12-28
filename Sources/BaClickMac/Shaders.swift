@@ -1,7 +1,6 @@
 import Foundation
 
-/// Metal shader source compiled at runtime so the Swift Package Manager build
-/// does not depend on Xcode's Metal library packaging.
+/// Compile Metal shaders at runtime for the standalone swiftc build.
 enum ShaderSource {
     static let source = """
     #include <metal_stdlib>
