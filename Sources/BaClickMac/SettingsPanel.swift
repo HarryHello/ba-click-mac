@@ -6,6 +6,8 @@ struct SettingsPanelView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var updates: UpdateManager
     let showColorWheel: () -> Void
+    let showPointers: () -> Void
+    let syncPicker: () -> Void
     @State private var confirmReset = false
 
     var body: some View {
@@ -50,7 +52,7 @@ struct SettingsPanelView: View {
 
             Divider()
 
-            ThemeControls(store: store, showColorWheel: showColorWheel)
+            ThemeControls(store: store, showColorWheel: showColorWheel, showPointers: showPointers)
 
             Divider()
 
@@ -141,14 +143,11 @@ struct SettingsPanelView: View {
         .padding(.bottom, 16)
         .padding(.top, 30) // clear the native traffic lights (fullSizeContentView)
         .frame(width: 360)
-        .onChange(of: store.model.themeColor) { _, theme in
-            // Keep an open wheel in sync with presets and Reset to Defaults.
-            guard NSColorPanel.sharedColorPanelExists else { return }
-            let picker = NSColorPanel.shared
-            if picker.isVisible, ThemeColor(Color(nsColor: picker.color)) != theme {
-                picker.color = NSColor(theme.color)
-            }
-        }
+        .onChange(of: store.model.themeColor) { _, _ in syncPicker() }
+        .onChange(of: store.model.pointerRules) { _, _ in syncPicker() }
+        .onChange(of: store.model.pointerColors) { _, _ in syncPicker() }
+        .onChange(of: store.model.automaticPointerColors) { _, _ in syncPicker() }
+        .onChange(of: store.model.language) { _, _ in syncPicker() }
     }
 
     private var updateBusy: Bool {
@@ -207,6 +206,12 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
     private let store: SettingsStore
     private let updates: UpdateManager
     private var panel: NSPanel?
+    private var pointers: NSPanel?
+    private var editing: PointerSlot?
+    var previewSlot: PointerSlot? {
+        guard NSColorPanel.sharedColorPanelExists, NSColorPanel.shared.isVisible else { return nil }
+        return editing
+    }
     private let cornerRadius: CGFloat = 14
 
     init(store: SettingsStore, updateManager: UpdateManager) {
@@ -214,9 +219,12 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         self.updates = updateManager
         super.init()
 
-        let content = SettingsPanelView(store: store, updates: updateManager) { [weak self] in
-            self?.showColorWheel()
-        }
+        let content = SettingsPanelView(
+            store: store, updates: updateManager,
+            showColorWheel: { [weak self] in self?.showColorWheel(.primary) },
+            showPointers: { [weak self] in self?.showPointers() },
+            syncPicker: { [weak self] in self?.syncPicker() }
+        )
         let fullPanel = NSHostingView(rootView: content)
         let contentFitting = fullPanel.fittingSize
         let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 12
@@ -332,11 +340,52 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    // The default color well relies on an active app. Our panel deliberately
-    // stays nonactivating, so order the shared picker explicitly on its screen.
-    private func showColorWheel() {
+    private func showPointers() {
+        guard let panel else { return }
+        hideColorWheel()
+        if pointers == nil {
+            let view = PointerSettingsView(
+                store: store, apps: store.pointerApps,
+                edit: { [weak self] slot in self?.showColorWheel(slot) },
+                dismissWheel: { [weak self] in self?.hideColorWheel() }
+            )
+            let hosting = NSHostingView(rootView: view)
+            let child = NSPanel(contentRect: NSRect(origin: .zero, size: hosting.fittingSize),
+                                styleMask: [.titled, .closable, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            child.level = Self.panelWindowLevel
+            child.hidesOnDeactivate = false
+            child.acceptsMouseMovedEvents = true
+            child.becomesKeyOnlyIfNeeded = true
+            child.collectionBehavior = [.moveToActiveSpace]
+            child.isReleasedWhenClosed = false
+            child.appearance = panel.appearance
+            child.contentView = hosting
+            child.delegate = self
+            pointers = child
+        }
+        guard let pointers else { return }
+        pointers.title = L10n.t("pointerSettings")
+        position(pointers, beside: panel)
+        pointers.makeKeyAndOrderFront(nil)
+    }
+
+    private func position(_ child: NSPanel, beside anchor: NSPanel) {
+        guard let bounds = anchor.screen?.visibleFrame else { return }
+        let size = child.frame.size
+        let left = anchor.frame.minX - size.width - 8
+        let x = left >= bounds.minX ? left : anchor.frame.maxX + 8
+        let y = anchor.frame.midY + size.height / 2
+        child.setFrameTopLeftPoint(NSPoint(
+            x: max(bounds.minX, min(x, bounds.maxX - size.width)),
+            y: max(bounds.minY + size.height, min(bounds.maxY, y))
+        ))
+    }
+
+    private func showColorWheel(_ slot: PointerSlot) {
         guard let panel else { return }
         let picker = NSColorPanel.shared
+        editing = nil
         picker.hidesOnDeactivate = false
         picker.acceptsMouseMovedEvents = true
         picker.level = Self.panelWindowLevel
@@ -344,40 +393,60 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         picker.showsAlpha = false
         picker.isContinuous = true
         picker.mode = .wheel
-        picker.color = NSColor(store.model.themeColor.color)
+        picker.color = NSColor(store.model.pointerColor(slot).color)
+        editing = slot
         picker.setTarget(self)
         picker.setAction(#selector(colorChanged(_:)))
-
-        if let bounds = panel.screen?.visibleFrame {
-            let size = picker.frame.size
-            let left = panel.frame.minX - size.width - 8
-            let x = left >= bounds.minX ? left : panel.frame.maxX + 8
-            let y = panel.frame.midY + size.height / 2
-            picker.setFrameTopLeftPoint(NSPoint(
-                x: max(bounds.minX, min(x, bounds.maxX - size.width)),
-                y: min(bounds.maxY, max(y, bounds.minY + size.height))
-            ))
+        if let pointers, pointers.isVisible {
+            position(picker, beside: pointers)
+        } else {
+            position(picker, beside: panel)
         }
         picker.orderFrontRegardless()
     }
 
+    private func syncPicker() {
+        pointers?.title = L10n.t("pointerSettings")
+        guard let slot = previewSlot else { return }
+        switch slot {
+        case .application(let id):
+            guard case .fixed = store.model.rule(for: id) else { return hideColorWheel() }
+        case .alternate:
+            guard store.model.automaticPointerColors else { return hideColorWheel() }
+        case .primary: break
+        }
+        let color = store.model.pointerColor(slot)
+        let picker = NSColorPanel.shared
+        if ThemeColor(Color(nsColor: picker.color)) != color {
+            editing = nil
+            picker.color = NSColor(color.color)
+            editing = slot
+        }
+    }
+
     @objc private func colorChanged(_ picker: NSColorPanel) {
-        guard let theme = ThemeColor(Color(nsColor: picker.color)),
-              theme != store.model.themeColor else { return }
-        store.binding(\.themeColor).wrappedValue = theme
+        guard let slot = editing, let color = ThemeColor(Color(nsColor: picker.color)),
+              color != store.model.pointerColor(slot) else { return }
+        store.setColor(color, for: slot)
     }
 
     func windowWillClose(_ notification: Notification) {
-        hideColorWheel()
+        if notification.object as? NSPanel === panel {
+            close()
+        } else {
+            hideColorWheel()
+        }
     }
 
     private func hideColorWheel() {
+        editing = nil
         guard NSColorPanel.sharedColorPanelExists else { return }
         NSColorPanel.shared.orderOut(nil)
     }
 
     func close() {
         hideColorWheel()
+        pointers?.orderOut(nil)
         panel?.orderOut(nil)
     }
 }

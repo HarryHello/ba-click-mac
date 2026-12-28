@@ -43,6 +43,8 @@ struct FXSettings: Codable {
 
     var themeColor: ThemeColor
     var automaticPointerColors: Bool
+    var pointerColors: [Int: ThemeColor] = [:]
+    var pointerRules: [String: PointerRule] = [:]
     var tintedRings: Bool
     var diskScale: Float
     var ringScale: Float
@@ -120,6 +122,8 @@ struct FXSettings: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         themeColor = (try? c.decode(ThemeColor.self, forKey: .themeColor)) ?? Self.defaultThemeColor
         automaticPointerColors = try c.decodeIfPresent(Bool.self, forKey: .automaticPointerColors) ?? Self.defaultAutomaticPointerColors
+        pointerColors = (try? c.decode([Int: ThemeColor].self, forKey: .pointerColors)) ?? [:]
+        pointerRules = (try? c.decode([String: PointerRule].self, forKey: .pointerRules)) ?? [:]
         tintedRings = try c.decodeIfPresent(Bool.self, forKey: .tintedRings) ?? Self.defaultTintedRings
         diskScale = try c.decodeIfPresent(Float.self, forKey: .diskScale) ?? Self.defaultDiskScale
         ringScale = try c.decodeIfPresent(Float.self, forKey: .ringScale) ?? Self.defaultRingScale
@@ -153,7 +157,7 @@ struct FXSettings: Codable {
     /// Coding keys double as the single source for the "known keys" set used by
     /// unknown-key warnings, so adding a field can't leave the list stale.
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case themeColor, automaticPointerColors, tintedRings
+        case themeColor, automaticPointerColors, tintedRings, pointerColors, pointerRules
         case diskScale, ringScale, shardScale, trailScale, showInFullscreen
         case clickBloomStrength, trailBloomStrength
         case bloomStrength, bloomLevels, bloomDiffusion, bloomThreshold

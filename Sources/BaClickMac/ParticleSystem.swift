@@ -11,7 +11,7 @@ struct RingParticle {
 }
 
 struct ClickBurst {
-    let slot: Int
+    let slot: PointerSlot
     var position: SIMD2<Float>
     var ageMs: Double
     var diskRotation: Float
@@ -19,7 +19,7 @@ struct ClickBurst {
 }
 
 struct ShardParticle {
-    let slot: Int
+    let slot: PointerSlot
     var position: SIMD2<Float>
     var velocity: SIMD2<Float>
     var ageMs: Double
@@ -35,12 +35,12 @@ struct TrailPoint {
 
 /// A trail owns both the ribbon path and the spacing of its emitted shards.
 final class CursorTrail {
-    let slot: Int
+    var slot: PointerSlot
     var points: [TrailPoint]
     var anchor: TrailPoint
     var distanceSinceShard: Float = 0
 
-    init(_ first: TrailPoint, slot: Int) {
+    init(_ first: TrailPoint, slot: PointerSlot) {
         self.slot = slot
         points = [first]
         anchor = first
@@ -53,7 +53,7 @@ final class ParticleSystem {
     private(set) var trails: [PointerSource: CursorTrail] = [:]
     var trailPointCount: Int { trails.values.reduce(0) { $0 + $1.points.count } }
 
-    private(set) var pendingClicks: [(position: SIMD2<Float>, slot: Int)] = []
+    private(set) var pendingClicks: [(position: SIMD2<Float>, slot: PointerSlot)] = []
     private var scale: Float = 1
     var ringScale: Float = 1
     var shardScale: Float = 1
@@ -63,11 +63,11 @@ final class ParticleSystem {
         scale = Float(max(height, 1)) / BAEffect.referenceHeight
     }
 
-    func addClick(at position: SIMD2<Float>, slot: Int = 0) {
+    func addClick(at position: SIMD2<Float>, slot: PointerSlot = .primary) {
         pendingClicks.append((position, slot))
     }
 
-    func addTrailPoint(at position: SIMD2<Float>, source: PointerSource = .unknown, slot: Int = 0,
+    func addTrailPoint(at position: SIMD2<Float>, source: PointerSource = .unknown, slot: PointerSlot = .primary,
                        now: Double = CACurrentMediaTime()) {
         let point = TrailPoint(position: position, time: now)
         // A display can be idle without an update to expire its old anchor.
@@ -76,6 +76,7 @@ final class ParticleSystem {
             return
         }
 
+        trail.slot = slot
         let length = simd_distance(trail.anchor.position, position)
         if length > 0 {
             spawnTrailShards(from: trail.anchor.position, to: position, distance: length, trail: trail)
@@ -131,7 +132,7 @@ final class ParticleSystem {
 
     // MARK: - Spawning
 
-    private func spawnClick(at position: SIMD2<Float>, slot: Int) {
+    private func spawnClick(at position: SIMD2<Float>, slot: PointerSlot) {
         var rings: [RingParticle] = []
         for _ in 0..<BAEffect.rings.count {
             let angularBlend = Float.random(in: 0...1)
@@ -199,7 +200,7 @@ final class ParticleSystem {
         trail.distanceSinceShard = combined.truncatingRemainder(dividingBy: spacing)
     }
 
-    private func spawnTrailShard(at position: SIMD2<Float>, slot: Int) {
+    private func spawnTrailShard(at position: SIMD2<Float>, slot: PointerSlot) {
         let angle = Float.random(in: 0..<(2 * .pi))
         let speed = Float.random(in: BAEffect.shards.trailSpeedMin...BAEffect.shards.trailSpeedMax) * scale * shardScale
         let radius = BAEffect.shards.trailRadius * scale * shardScale

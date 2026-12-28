@@ -8,21 +8,12 @@ struct PointerSource: Hashable {
 
     static let unknown = PointerSource(pid: -1, state: -1)
     static let system = PointerSource(pid: 0, state: 1)
-
-    /// BetterAndBetter reposts button presses under its own PID while the
-    /// system sends motion and drags. Resolve only clicks, never the move stream.
-    func clickSource(bundleID: (pid_t) -> String? = {
-        NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
-    }) -> PointerSource {
-        guard pid > 0, let process = pid_t(exactly: pid),
-              bundleID(process) == "cn.better365.BetterAndBetter" else { return self }
-        return .system
-    }
 }
 
 struct MouseInput {
     enum Origin { case global, local }
     let origin: Origin
+    let inColorPanel: Bool
     let source: PointerSource
     let point: NSPoint
     let type: NSEvent.EventType
@@ -30,6 +21,7 @@ struct MouseInput {
 
     init(_ event: NSEvent, origin: Origin = .global) {
         self.origin = origin
+        inColorPanel = origin == .local && event.window is NSColorPanel
         type = event.type
         isMiddleButton = (type == .otherMouseDown || type == .otherMouseDragged) && event.buttonNumber == 2
         if let cg = event.cgEvent {

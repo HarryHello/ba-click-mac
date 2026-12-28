@@ -15,6 +15,7 @@ extension ThemeColor {
 struct ThemeControls: View {
     @ObservedObject var store: SettingsStore
     let showColorWheel: () -> Void
+    let showPointers: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -60,7 +61,7 @@ struct ThemeControls: View {
             if store.model.automaticPointerColors {
                 HStack(spacing: 4) {
                     ForEach(1...4, id: \.self) { slot in
-                        Circle().fill(store.model.themeColor.alternate(slot).color)
+                        Circle().fill(store.model.pointerColor(.alternate(slot)).color)
                             .frame(width: 10, height: 10)
                     }
                 }
@@ -68,8 +69,14 @@ struct ThemeControls: View {
                 .help(L10n.t("automaticPointerColorsHelp"))
             }
         }
-        Toggle(L10n.t("tintedRings"), isOn: store.binding(\.tintedRings))
-            .toggleStyle(.switch)
-            .controlSize(.small)
+        HStack {
+            Toggle(L10n.t("tintedRings"), isOn: store.binding(\.tintedRings))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            Spacer()
+            Button(L10n.t("pointerSettings") + "…", action: showPointers)
+                .controlSize(.small)
+                .accessibilityIdentifier("pointerSettings")
+        }
     }
 }

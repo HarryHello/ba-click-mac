@@ -180,18 +180,18 @@ func testMouseInput() {
     let forwarded = [input(.rightMouseDown, .right, pid: 101, state: 0),
                      input(.otherMouseDown, .center, pid: 101, state: 0)]
     var colors = PointerColors()
-    let bundleID: (pid_t) -> String? = { $0 == 101 ? "cn.better365.BetterAndBetter" : nil }
+    let remapper = "cn.better365.BetterAndBetter"
     for event in forwarded {
         expect(event.effect(for: settings) == .click &&
-               colors.slot(for: event.source.clickSource(bundleID: bundleID)) == 0,
+               colors.route(event.source, app: remapper, settings: settings).slot == .primary,
                "remapped right and middle clicks use the system theme")
     }
-    expect(colors.slot(for: right.source.clickSource(bundleID: bundleID)) == 1,
+    expect(colors.route(right.source, app: nil, settings: settings).slot == .alternate(1),
            "a separate pointer keeps the first alternate for its own right click")
     let restarted = PointerSource(pid: 8701, state: 0)
-    expect(restarted.clickSource { _ in "cn.better365.BetterAndBetter" } == move.source,
+    expect(colors.route(restarted, app: remapper, settings: settings).source == move.source,
            "button remapping survives a process restart")
-    expect(restarted.clickSource { _ in "example.other" } == restarted,
+    expect(colors.route(restarted, app: "example.other", settings: settings).source == restarted,
            "other apps with the same source state stay separate")
     settings.trailAlwaysVisible = false
     settings.rightClickEnabled = false
@@ -273,19 +273,19 @@ func testEffectPalettes() {
     var settings = FXSettings()
     var cache = PaletteCache()
     cache.apply(settings)
-    let alternate = cache.palette(for: 1)
+    let alternate = cache.palette(for: .alternate(1))
     expect(alternate.trail == settings.themeColor.alternate(1).rgb, "preview matches renderer")
-    for slot in 2...130 { _ = cache.palette(for: slot) }
-    expect(cache.palette(for: 1).trail == alternate.trail, "cache eviction keeps assigned colors")
+    for slot in 2...130 { _ = cache.palette(for: .alternate(slot)) }
+    expect(cache.palette(for: .alternate(1)).trail == alternate.trail, "cache eviction keeps assigned colors")
     settings.automaticPointerColors = false
     cache.apply(settings)
-    expect(cache.palette(for: 1).trail == classic.trail, "disable automatic colors without merging paths")
+    expect(cache.palette(for: .alternate(1)).trail == classic.trail, "disable automatic colors without merging paths")
     settings.themeColor = ThemeColor(0xFF0000)
     cache.apply(settings)
-    expect(cache.palette(for: 1).disk == red.disk, "live theme change updates all slots")
+    expect(cache.palette(for: .alternate(1)).disk == red.disk, "live theme change updates all slots")
     settings.automaticPointerColors = true
     cache.apply(settings)
-    expect(cache.palette(for: 1).trail == settings.themeColor.alternate(1).rgb, "cached alternates also follow changes")
+    expect(cache.palette(for: .alternate(1)).trail == settings.themeColor.alternate(1).rgb, "cached alternates also follow changes")
 }
 
 func testPointerColors() {
@@ -293,26 +293,66 @@ func testPointerColors() {
     let b = PointerSource(pid: 53, state: 0)
     let physical = PointerSource(pid: 0, state: 1)
     var colors = PointerColors()
-    expect(colors.slot(for: a) == 1 && colors.slot(for: physical) == 0, "automation arriving first leaves primary reserved")
-    expect(colors.slot(for: b) == 2 && colors.slot(for: a) == 1, "assignment follows arrival order, not PID")
-    expect(colors.slot(for: .unknown) == 0, "missing Quartz event falls back to primary")
-    expect(colors.slot(for: PointerSource(pid: 0, state: 0)) == 3, "real zero pair distinct from unavailable source")
+    expect(colors.slot(for: a) == .alternate(1) && colors.slot(for: physical) == .primary, "automation arriving first leaves primary reserved")
+    expect(colors.slot(for: b) == .alternate(2) && colors.slot(for: a) == .alternate(1), "assignment follows arrival order, not PID")
+    expect(colors.slot(for: .unknown) == .primary, "missing Quartz event falls back to primary")
+    expect(colors.slot(for: PointerSource(pid: 0, state: 0)) == .alternate(3), "real zero pair distinct from unavailable source")
 
     let ps = ParticleSystem()
     ps.addClick(at: SIMD2(50, 50), slot: colors.slot(for: b))
     ps.addClick(at: SIMD2(100, 50), slot: colors.slot(for: physical))
     ps.update(now: 1)
-    expect(ps.bursts.map(\.slot) == [2, 0], "pending clicks preserve palette through disk and ring creation")
-    expect(ps.shards.prefix(BAEffect.shards.clickCount).allSatisfy { $0.slot == 2 } &&
-           ps.shards.suffix(BAEffect.shards.clickCount).allSatisfy { $0.slot == 0 }, "click shards follow their parent")
+    expect(ps.bursts.map(\.slot) == [.alternate(2), .primary], "pending clicks preserve palette through disk and ring creation")
+    expect(ps.shards.prefix(BAEffect.shards.clickCount).allSatisfy { $0.slot == .alternate(2) } &&
+           ps.shards.suffix(BAEffect.shards.clickCount).allSatisfy { $0.slot == .primary }, "click shards follow their parent")
     ps.clear()
     for display in [ps, ParticleSystem()] {
         display.addTrailPoint(at: .zero, source: a, slot: colors.slot(for: a), now: 2)
         display.addTrailPoint(at: SIMD2(150, 0), source: a, slot: colors.slot(for: a), now: 2.05)
-        expect(display.trails[a]?.slot == 1 && display.shards.first?.slot == 1, "consistent trail and shard hue across displays")
+        expect(display.trails[a]?.slot == .alternate(1) && display.shards.first?.slot == .alternate(1), "consistent trail and shard hue across displays")
         display.update(now: 3)
     }
-    expect(colors.slot(for: a) == 1, "trail expiry does not change assignment")
+    expect(colors.slot(for: a) == .alternate(1), "trail expiry does not change assignment")
+}
+
+func testPointerRules() {
+    let store = SettingsStore()
+    store.model = FXSettings()
+    let id = "test.agent"
+    let remapper = "cn.better365.BetterAndBetter"
+    let pointer = PointerSource(pid: 87, state: 0)
+    var colors = PointerColors()
+    var cache = PaletteCache()
+    let red = ThemeColor(0xFF1122)
+    store.setColor(red, for: .alternate(1))
+    store.setColor(ThemeColor(0xFFAA55), for: .application(id))
+    store.setRule(.automatic, for: remapper)
+    store.setRule(.primary, for: "test.mouse")
+    let saved = try! JSONDecoder().decode(FXSettings.self, from: JSONEncoder().encode(store.model))
+    expect(saved.pointerRules == store.model.pointerRules && saved.pointerColors == [1: red],
+           "persist fixed colors, default overrides and custom slots")
+    let route = colors.route(pointer, app: id, settings: saved)
+    expect(route.source == pointer && route.slot == .application(id), "fixed app keeps its own trail")
+    expect(colors.route(pointer, app: "test.mouse", settings: saved).source == .system, "primary mapping shares system trail")
+    expect(colors.route(.init(pid: 99, state: 0), app: remapper, settings: saved).slot == .alternate(1),
+           "fixed and primary do not consume slots, automatic overrides the built-in rule")
+    cache.apply(saved)
+    expect(cache.palette(for: .alternate(1)).trail == red.rgb, "custom alternate used by renderer")
+    store.model.automaticPointerColors = false
+    cache.apply(store.model)
+    expect(cache.palette(for: route.slot).trail == ThemeColor(0xFFAA55).rgb, "fixed color overrides auto switch")
+    store.setColor(red, for: route.slot)
+    cache.apply(store.model)
+    expect(cache.palette(for: route.slot).trail == red.rgb, "editing fixed color refreshes active effects")
+    store.setColor(nil, for: .alternate(1))
+    store.setRule(.primary, for: remapper)
+    expect(store.model.pointerColors.isEmpty && store.model.pointerRules[remapper] == nil, "reset removes overrides")
+    let ps = ParticleSystem()
+    ps.addTrailPoint(at: .zero, source: pointer, slot: .alternate(1), now: 0)
+    ps.addTrailPoint(at: SIMD2(15, 0), source: pointer, slot: route.slot, now: 0.01)
+    expect(ps.trails[pointer]?.slot == route.slot, "changing a rule updates a continuous trail")
+    store.resetToDefaults()
+    expect(store.model.pointerRules.isEmpty && store.model.pointerColors.isEmpty, "reset rules and colors")
 }
 
 func testThemeSettings() {
@@ -758,6 +798,7 @@ testMouseInput()
 testLocalMouseMonitor()
 testEffectPalettes()
 testPointerColors()
+testPointerRules()
 testThemeSettings()
 testFXSettings()
 testL10n()

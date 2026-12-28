@@ -1,6 +1,8 @@
 {
   "themeColor": "#00A0FF",
   "automaticPointerColors": true,
+  "pointerColors": {},
+  "pointerRules": {},
   "tintedRings": false,
   "diskScale": 0.8,
   "ringScale": 0.8,

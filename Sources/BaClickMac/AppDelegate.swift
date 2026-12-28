@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var overlayView: TransparentMTKView?
     private var mouseMonitor: MouseMonitor?
     private var pointerColors = PointerColors()
-    private var pendingMoves: [PointerSource: (point: NSPoint, slot: Int)] = [:]
+    private var pendingMoves: [PointerSource: (point: NSPoint, slot: PointerSlot)] = [:]
     private var renderer: Renderer?
     private var statusLabel: NSTextField?
     private var statusTimer: Timer?
@@ -242,11 +242,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let monitor = MouseMonitor()
         monitor.start { [weak self] input in
-            guard let self, self.effectsAllowed,
-                  let effect = input.effect(for: self.store.model) else { return }
+            guard let self, self.effectsAllowed else { return }
+            let app = self.store.pointerApps.identify(input.source)
+            guard let effect = input.effect(for: self.store.model) else { return }
             // Assign before coalescing. Dictionary iteration has no arrival order.
-            let source = effect == .click ? input.source.clickSource() : input.source
-            let slot = self.pointerColors.slot(for: source)
+            let (source, assigned) = self.pointerColors.route(input.source, app: app, settings: self.store.model)
+            let slot = input.inColorPanel ? self.settingsPanel?.previewSlot ?? assigned : assigned
             switch effect {
             case .click:
                 // Keep color previews out of the user's click statistics.
@@ -339,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Feed a click (global point) to the overlay that owns that display.
-    private func addClick(at globalPoint: NSPoint, slot: Int = 0, count: Bool = true) {
+    private func addClick(at globalPoint: NSPoint, slot: PointerSlot = .primary, count: Bool = true) {
         if count { store.registerClick() }
         guard let routed = overlay(containing: globalPoint) else { return }
         routed.overlay.renderer.particleSystem.addClick(at: routed.localPoint, slot: slot)

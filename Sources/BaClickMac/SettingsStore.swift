@@ -9,6 +9,23 @@ import ServiceManagement
 /// `onChange`) and persisted (debounced) to `settings.json`.
 final class SettingsStore: ObservableObject {
     @Published var model: FXSettings
+    let pointerApps = PointerApplications()
+
+    func setRule(_ rule: PointerRule, for id: String) {
+        model.pointerRules[id] = rule == .defaultRule(for: id) ? nil : rule
+        changed()
+    }
+
+    func setColor(_ color: ThemeColor?, for slot: PointerSlot) {
+        switch slot {
+        case .primary: model.themeColor = color ?? .classic
+        case .alternate(let index): model.pointerColors[index] = color
+        case .application(let id):
+            setRule(color.map(PointerRule.fixed) ?? .defaultRule(for: id), for: id)
+            return
+        }
+        changed()
+    }
 
     /// Whether the app starts at login. This is system state (a LaunchAgent
     /// plist), NOT persisted in settings.json; the toggle writes it through.

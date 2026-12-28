@@ -2,7 +2,7 @@ import Foundation
 import simd
 
 /// A theme is one opaque sRGB color. Keep the JSON representation editable.
-struct ThemeColor: Equatable, Codable {
+struct ThemeColor: Hashable, Codable {
     static let classic = ThemeColor(0x00A0FF)
     static let presets: [ThemeColor] = [.classic, ThemeColor(0x9850FF), ThemeColor(0xFF508C),
                                        ThemeColor(0x00DB99), ThemeColor(0xFFAA00)]
@@ -132,39 +132,52 @@ struct EffectPalette {
 struct PointerColors {
     private var slots: [PointerSource: Int] = [:]
 
-    mutating func slot(for source: PointerSource) -> Int {
-        // Reserve the primary theme even if an automation tool moves first.
-        if source == .unknown || source == .system { return 0 }
-        if let existing = slots[source] { return existing }
+    mutating func route(_ source: PointerSource, app: String?, settings: FXSettings)
+        -> (source: PointerSource, slot: PointerSlot) {
+        if let app {
+            switch settings.rule(for: app) {
+            case .primary: return (.system, .primary)
+            case .fixed: return (source, .application(app))
+            case .automatic: break
+            }
+        }
+        return (source, slot(for: source))
+    }
+
+    mutating func slot(for source: PointerSource) -> PointerSlot {
+        if source == .unknown || source == .system { return .primary }
+        if let existing = slots[source] { return .alternate(existing) }
         let next = slots.count + 1
         slots[source] = next
-        return next
+        return .alternate(next)
     }
 }
 
-/// The same slots are used on every display. Rebuild only on color changes,
-/// including when a live picker edit recolors particles already on screen.
 struct PaletteCache {
-    private var theme: ThemeColor = .classic
-    private var automatic = true
-    private var palettes: [Int: EffectPalette] = [:]
+    private var settings = FXSettings()
+    private var palettes: [PointerSlot: EffectPalette] = [:]
 
     mutating func apply(_ settings: FXSettings) {
-        if theme != settings.themeColor {
-            theme = settings.themeColor
+        if self.settings.themeColor != settings.themeColor ||
+            self.settings.pointerColors != settings.pointerColors ||
+            self.settings.pointerRules != settings.pointerRules {
             palettes.removeAll(keepingCapacity: true)
         }
-        automatic = settings.automaticPointerColors
+        self.settings = settings
     }
 
-    mutating func palette(for slot: Int) -> EffectPalette {
-        let index = automatic ? slot : 0
-        if let palette = palettes[index] { return palette }
-        // Short-lived automation processes can generate many distinct PIDs.
+    mutating func palette(for slot: PointerSlot) -> EffectPalette {
+        let key: PointerSlot
+        if case .alternate = slot, !settings.automaticPointerColors {
+            key = .primary
+        } else {
+            key = slot
+        }
+        if let palette = palettes[key] { return palette }
         // Evict the derived keyframes only. Slot assignments stay stable.
         if palettes.count >= 128 { palettes.removeAll(keepingCapacity: true) }
-        let palette = EffectPalette(theme.alternate(index))
-        palettes[index] = palette
+        let palette = EffectPalette(settings.pointerColor(key))
+        palettes[key] = palette
         return palette
     }
 }

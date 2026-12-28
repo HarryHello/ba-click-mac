@@ -198,6 +198,8 @@ The app reads `settings.json` from the **current working directory**, the **exec
 |---|---|---|
 | `themeColor` | `"#00A0FF"` | sRGB theme for all effects, in #RRGGBB / 整套特效的 sRGB 主题色，格式为 #RRGGBB |
 | `automaticPointerColors` | `true` | Assign additional pointers colors in order of first use / 按首次出现的顺序为其他光标自动配色 |
+| `pointerColors` | `{}` | Custom colors by order, e.g. `{"1":"#CC55EE"}` / 按顺序自定义其他光标的颜色，从 1 开始 |
+| `pointerRules` | `{}` | Bundle ID → `primary`, `automatic` or `#RRGGBB` / 按应用标识指定主光标、自动配色或固定色 |
 | `tintedRings` | `false` | Preserve more theme color in bright rings / 增强光环色彩，关闭时保留原版白亮高光 |
 | `diskScale` | `0.8` | Center disk size multiplier / 中心圆盘尺寸倍率 |
 | `ringScale` | `0.8` | Arc (弧光) radius multiplier / 弧光半径倍率 |
@@ -276,9 +278,13 @@ Every runtime setting touches the same places — keep them in sync:
 
   **主题色**——点击预设色，或点击右侧的「色轮」按钮，在面板旁打开 macOS 系统色轮。第一枚色块可恢复原版蓝色。圆盘、光环和碎片根据主题色在 OKLCH 色彩空间中调整关键帧，保留初始白色闪光。系统光标使用主题色，其他来源按首次触发特效的顺序分配颜色，右侧圆点预览前四种。跨屏和停顿后仍保留分配顺序，退出后重新分配。关闭自动配色仍会分别绘制各条轨迹。
 
-- **Multiple pointers** — Each Quartz source PID and state ID pair has its own trail and shard spacing. Button presses forwarded by BetterAndBetter use the system cursor theme and leave the extra colors available for other pointers. To check an automation tool, quit any running copy, run `BA_DEBUG_POINTERS=1 ./run.sh`, then alternate manual and automated movement. Compare the `pid` and `state` fields for motion events. Matching pairs share a trail. A cursor drawn without mouse events cannot be tracked.
+- **Pointers…** — Open the button beside **Stronger Ring Color**. **Pointer Colors** lets you edit the first four colors, add more, or reset individual colors to follow the theme. **App Rules** lists identified event senders seen while effects were enabled, plus saved rules. **Primary** shares the system trail and color (the default for BetterAndBetter). **Auto** uses the pointer’s order. **Fixed** keeps separate trails and uses the chosen color even with auto-color off. Only overrides are saved by bundle ID. Sources without a bundle ID still use automatic routing.
 
-  **多光标**——每组 Quartz 来源 PID 和状态 ID 都有独立的尾迹和碎片间距。由 BetterAndBetter 转发的按键点击沿用系统光标主题色，不占用其他光标的配色。要验证 Skydive 等自动化工具，先退出正在运行的 BA Click，执行 `BA_DEBUG_POINTERS=1 ./run.sh`，再交替用手和工具移动光标。对比移动事件的 `pid` 和 `state`，任一字段不同就会分开绘制。两项都相同时仍会共用尾迹。纯视觉光标若没有对应的鼠标事件，就无法追踪。
+  **多光标设置…**——入口在「增强光环色彩」右侧。「光标配色」可编辑前四种颜色、添加后续颜色，或单独复原为跟随主题。「应用规则」列出本次启用特效期间识别到的鼠标事件发送方和已保存规则。「主光标」与系统光标共用轨迹和颜色（BetterAndBetter 默认如此）。「自动」按光标出现顺序配色。「固定色」保留独立轨迹，关闭自动配色后仍生效。仅将手动覆盖的规则按应用标识保存。没有应用标识的来源仍自动分配。
+
+- **Multiple pointers** — By default each Quartz source PID and state ID pair has its own trail and shard spacing. To check an automation tool, quit any running copy, run `BA_DEBUG_POINTERS=1 ./run.sh`, then alternate manual and automated movement. Compare the `pid` and `state` fields for motion events. Matching pairs share a trail. A cursor drawn without mouse events cannot be tracked.
+
+  **多光标**——默认按 Quartz 来源 PID 和状态 ID 分别计算尾迹和碎片间距。要验证 Skydive 等自动化工具，先退出正在运行的 BA Click，执行 `BA_DEBUG_POINTERS=1 ./run.sh`，再交替用手和工具移动光标。对比移动事件的 `pid` 和 `state`，任一字段不同就会分开绘制。两项都相同时仍会共用尾迹。纯视觉光标若没有对应的鼠标事件，就无法追踪。
 
 - **Rendering** — offscreen HDR scene (`rgba16Float`) → `MXFinalBloom` pyramid (prefilter → downsample → upsample) → additive composite over the sharp core. Bloom is skipped entirely when nothing is on screen.
   
@@ -334,6 +340,8 @@ Sources/BaClickMac/
   Shaders.swift              Metal Shader Language source (runtime compiled)
   EffectPalette.swift        Theme keyframes, pointer color order and palette cache
   ThemeControls.swift        Native color picker, presets and pointer color previews
+  PointerSettingsView.swift  Pointer palette editor and application rules
+  PointerRules.swift         Mouse event senders and app-specific routing
   FXSettings.swift           settings.json loading / defaults (lenient decode)
   PowerMonitor.swift         AC/battery detection + power-state notifications
   SingleInstance.swift       flock-based single-instance guard
