@@ -6,7 +6,7 @@ struct PointerSource: Hashable {
     let pid: Int64
     let state: Int64
 
-    static let unknown = PointerSource(pid: 0, state: 0)
+    static let unknown = PointerSource(pid: -1, state: -1)
 }
 
 struct MouseInput {

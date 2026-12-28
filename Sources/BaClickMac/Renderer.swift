@@ -11,13 +11,13 @@ struct TexturedVertex {
     var a: SIMD4<Float> // position.xy
     var b: SIMD4<Float> // uv.xy
     var c: SIMD4<Float> // color.rgb + particleAlpha
-    var d: SIMD4<Float> // coverageFactor
+    var d: SIMD4<Float> // highlightProtection
 
-    init(position: SIMD2<Float>, uv: SIMD2<Float>, color: SIMD3<Float>, particleAlpha: Float, coverageFactor: Float) {
+    init(position: SIMD2<Float>, uv: SIMD2<Float>, color: SIMD3<Float>, particleAlpha: Float, highlightProtection: Float) {
         self.a = SIMD4(position.x, position.y, 0, 0)
         self.b = SIMD4(uv.x, uv.y, 0, 0)
         self.c = SIMD4(color.x, color.y, color.z, particleAlpha)
-        self.d = SIMD4(coverageFactor, 0, 0, 0)
+        self.d = SIMD4(highlightProtection, 0, 0, 0)
     }
 }
 
@@ -25,18 +25,19 @@ struct RingVertex {
     var a: SIMD4<Float> // position.xy
     var b: SIMD4<Float> // uv.xy
     var c: SIMD4<Float> // color.rgb + dissolveThreshold
-    var d: SIMD4<Float> // coverageOpacity
+    var d: SIMD4<Float> // highlightProtection
 
-    init(position: SIMD2<Float>, uv: SIMD2<Float>, color: SIMD3<Float>, dissolveThreshold: Float, coverageOpacity: Float) {
+    init(position: SIMD2<Float>, uv: SIMD2<Float>, color: SIMD3<Float>, dissolveThreshold: Float, highlightProtection: Float) {
         self.a = SIMD4(position.x, position.y, 0, 0)
         self.b = SIMD4(uv.x, uv.y, 0, 0)
         self.c = SIMD4(color.x, color.y, color.z, dissolveThreshold)
-        self.d = SIMD4(coverageOpacity, 0, 0, 0)
+        self.d = SIMD4(highlightProtection, 0, 0, 0)
     }
 }
 
 final class Renderer: NSObject, MTKViewDelegate {
     let particleSystem = ParticleSystem()
+    private var palettes = PaletteCache()
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -252,6 +253,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
 
         super.init()
+        palettes.apply(settings)
 
         view.device = device
         view.delegate = self
@@ -286,6 +288,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         settings = newSettings
+        palettes.apply(newSettings)
         particleSystem.ringScale = newSettings.ringScale
         particleSystem.shardScale = newSettings.shardScale
     }
@@ -305,7 +308,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         appendRings(to: &ringVertices)
         appendShards(to: &triangleVertices)
         for trail in particleSystem.trails.values {
-            appendTrail(trail.points, to: &trailVertices, now: now)
+            appendTrail(trail.points, palette: palettes.palette(for: trail.slot), to: &trailVertices, now: now)
         }
 
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -523,7 +526,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 // disk.radius is a radius in px; the sprite size is the full width (2r) so
             // the disk matches the arcs' radius (both ~0.12 world units).
             let size = BAEffect.disk.radius * 2 * settings.diskScale * BAEval.hermite(BAEffect.disk.sizeKeys, progress) * scale
-            let color = BAEval.color(BAEffect.disk.colorKeys, progress)
+            let palette = palettes.palette(for: burst.slot)
+            let color = BAEval.color(palette.disk, progress)
             let material = Renderer.linearEnergy(color, intensity: BAEffect.disk.emission)
             appendTexturedSprite(
                 center: burst.position,
@@ -533,7 +537,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 uvMax: SIMD2(1, 1),
                 color: material,
                 particleAlpha: alpha * settings.clickDiskOpacity,
-                coverageFactor: 1,
+                highlightProtection: palette.highlightProtection,
                 to: &vertices
             )
         }
@@ -547,7 +551,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let sizeFactor = BAEval.hermite(BAEffect.rings.sizeKeys, progress)
             // Original Custom1.x dissolve is a linear key curve (1 -> 0 -> 1).
             let dissolve = BAEval.number(BAEffect.rings.dissolveKeys, progress)
-            let color = BAEval.color(BAEffect.rings.colorKeys, progress)
+            let palette = palettes.palette(for: burst.slot)
+            let color = BAEval.color(palette.rings, progress)
             let material = Renderer.linearEnergy(color, intensity: BAEffect.rings.hdrIntensity)
 
             let widthMultiplier = BAEval.lerp(BAEffect.rings.widthStart, BAEffect.rings.widthEnd, progress)
@@ -563,7 +568,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     rotation: ring.rotation,
                     color: material,
                     dissolveThreshold: dissolve,
-                    coverageOpacity: 1,
+                    highlightProtection: settings.tintedRings ? 1 : palette.highlightProtection * 0.8,
                     to: &vertices
                 )
             }
@@ -579,7 +584,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard alpha > 0.01 else { continue }
 
             let size = shard.size * BAEval.hermite(BAEffect.shards.sizeKeys, progress)
-            let color = BAEval.color(BAEffect.shards.colorKeys, progress)
+            let palette = palettes.palette(for: shard.slot)
+            let color = BAEval.color(palette.shards, progress)
             let material = Renderer.linearEnergy(color, intensity: BAEffect.shards.hdrIntensity) * BAEffect.shards.startColor * max(settings.clickBrightness, 1.0)
             // Original FX_TEX_Triangle_02_1 is a 2x1 atlas: left frame is the
             // base triangle, right frame is its vertical flip.
@@ -596,13 +602,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                 uvMax: uvMax,
                 color: material,
                 particleAlpha: alpha * settings.triangleOpacity,
-                coverageFactor: 1,
+                highlightProtection: palette.highlightProtection,
                 to: &vertices
             )
         }
     }
 
-    private func appendTrail(_ points: [TrailPoint], to vertices: inout [TexturedVertex], now: Double) {
+    private func appendTrail(_ points: [TrailPoint], palette: EffectPalette, to vertices: inout [TexturedVertex], now: Double) {
         guard points.count >= 2 else { return }
         let lifetime = BAEffect.trail.lifetimeSec
 
@@ -617,13 +623,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
 
         let halfWidth = BAEffect.trail.width * settings.trailScale * scale * 0.5
-        let materialIntensity = Renderer.trailMaterialIntensity
-        // Constant trail color: game tail stays the same blue, only gets
-        // thinner. Use the bright head color everywhere instead of the tail-fade.
-        let trailColor = Renderer.linearEnergy(
-            BAEval.color(BAEffect.trail.gradient, 0.98),
-            intensity: materialIntensity
-        )
+        let trailColor = Renderer.linearEnergy(palette.trail, intensity: Renderer.trailMaterialIntensity)
+        let protection = palette.highlightProtection
 
         for i in 1..<points.count {
             let from = points[i - 1]
@@ -656,21 +657,23 @@ final class Renderer: NSObject, MTKViewDelegate {
             let toLeft = to.position + toOffset
             let toRight = to.position - toOffset
             // Color and opacity stay constant along the trail.
-            let v0 = TexturedVertex(position: fromLeft, uv: SIMD2(uFrom, 1), color: trailColor, particleAlpha: 1, coverageFactor: 1)
-            let v1 = TexturedVertex(position: toLeft, uv: SIMD2(uTo, 1), color: trailColor, particleAlpha: 1, coverageFactor: 1)
-            let v2 = TexturedVertex(position: toRight, uv: SIMD2(uTo, 0), color: trailColor, particleAlpha: 1, coverageFactor: 1)
-            let v3 = TexturedVertex(position: fromRight, uv: SIMD2(uFrom, 0), color: trailColor, particleAlpha: 1, coverageFactor: 1)
+            let v0 = TexturedVertex(position: fromLeft, uv: SIMD2(uFrom, 1), color: trailColor, particleAlpha: 1, highlightProtection: protection)
+            let v1 = TexturedVertex(position: toLeft, uv: SIMD2(uTo, 1), color: trailColor, particleAlpha: 1, highlightProtection: protection)
+            let v2 = TexturedVertex(position: toRight, uv: SIMD2(uTo, 0), color: trailColor, particleAlpha: 1, highlightProtection: protection)
+            let v3 = TexturedVertex(position: fromRight, uv: SIMD2(uFrom, 0), color: trailColor, particleAlpha: 1, highlightProtection: protection)
             vertices.append(contentsOf: [v0, v1, v2, v0, v2, v3])
         }
 
         // Pointed caps at both ends (original numCapVertices=1) so the trail
         // head is rounded/pointed instead of a flat square cut.
-        appendTrailCap(points: points, distances: distances, totalLength: totalLength, halfWidth: halfWidth, now: now, atEnd: true, to: &vertices)
-        appendTrailCap(points: points, distances: distances, totalLength: totalLength, halfWidth: halfWidth, now: now, atEnd: false, to: &vertices)
+        appendTrailCap(points: points, color: trailColor, protection: protection, distances: distances, totalLength: totalLength, halfWidth: halfWidth, now: now, atEnd: true, to: &vertices)
+        appendTrailCap(points: points, color: trailColor, protection: protection, distances: distances, totalLength: totalLength, halfWidth: halfWidth, now: now, atEnd: false, to: &vertices)
     }
 
     private func appendTrailCap(
         points: [TrailPoint],
+        color: SIMD3<Float>,
+        protection: Float,
         distances: [Float],
         totalLength: Float,
         halfWidth: Float,
@@ -695,14 +698,10 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         let progress = distances[index] / totalLength
         let u = 1 - progress
-        let color = Renderer.linearEnergy(
-            BAEval.color(BAEffect.trail.gradient, 0.98),
-            intensity: Renderer.trailMaterialIntensity
-        )
 
-        let c0 = TexturedVertex(position: left, uv: SIMD2(u, 1), color: color, particleAlpha: 1, coverageFactor: 1)
-        let c1 = TexturedVertex(position: tip, uv: SIMD2(u, 0.5), color: color, particleAlpha: 1, coverageFactor: 1)
-        let c2 = TexturedVertex(position: right, uv: SIMD2(u, 0), color: color, particleAlpha: 1, coverageFactor: 1)
+        let c0 = TexturedVertex(position: left, uv: SIMD2(u, 1), color: color, particleAlpha: 1, highlightProtection: protection)
+        let c1 = TexturedVertex(position: tip, uv: SIMD2(u, 0.5), color: color, particleAlpha: 1, highlightProtection: protection)
+        let c2 = TexturedVertex(position: right, uv: SIMD2(u, 0), color: color, particleAlpha: 1, highlightProtection: protection)
         vertices.append(contentsOf: [c0, c1, c2])
     }
 
@@ -716,7 +715,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         uvMax: SIMD2<Float>,
         color: SIMD3<Float>,
         particleAlpha: Float,
-        coverageFactor: Float,
+        highlightProtection: Float,
         to vertices: inout [TexturedVertex]
     ) {
         let half = size * 0.5
@@ -735,7 +734,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 corner.x * c - corner.y * s,
                 corner.x * s + corner.y * c
             )
-            tri.append(TexturedVertex(position: center + rotated, uv: uv, color: color, particleAlpha: particleAlpha, coverageFactor: coverageFactor))
+            tri.append(TexturedVertex(position: center + rotated, uv: uv, color: color, particleAlpha: particleAlpha, highlightProtection: highlightProtection))
         }
         vertices.append(contentsOf: [tri[0], tri[1], tri[2], tri[0], tri[2], tri[3]])
     }
@@ -747,7 +746,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         rotation: Float,
         color: SIMD3<Float>,
         dissolveThreshold: Float,
-        coverageOpacity: Float,
+        highlightProtection: Float,
         to vertices: inout [RingVertex]
     ) {
         let bands = BAEffect.rings.radialSamples
@@ -782,10 +781,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let u0 = uvMin + uvSpan * (direction > 0 ? progress0 : 1 - progress0)
                 let u1 = uvMin + uvSpan * (direction > 0 ? progress1 : 1 - progress1)
 
-                let v00 = RingVertex(position: innerStart, uv: SIMD2(u0, innerV), color: color, dissolveThreshold: dissolveThreshold, coverageOpacity: coverageOpacity)
-                let v01 = RingVertex(position: innerEnd, uv: SIMD2(u1, innerV), color: color, dissolveThreshold: dissolveThreshold, coverageOpacity: coverageOpacity)
-                let v11 = RingVertex(position: outerEnd, uv: SIMD2(u1, outerV), color: color, dissolveThreshold: dissolveThreshold, coverageOpacity: coverageOpacity)
-                let v10 = RingVertex(position: outerStart, uv: SIMD2(u0, outerV), color: color, dissolveThreshold: dissolveThreshold, coverageOpacity: coverageOpacity)
+                let v00 = RingVertex(position: innerStart, uv: SIMD2(u0, innerV), color: color, dissolveThreshold: dissolveThreshold, highlightProtection: highlightProtection)
+                let v01 = RingVertex(position: innerEnd, uv: SIMD2(u1, innerV), color: color, dissolveThreshold: dissolveThreshold, highlightProtection: highlightProtection)
+                let v11 = RingVertex(position: outerEnd, uv: SIMD2(u1, outerV), color: color, dissolveThreshold: dissolveThreshold, highlightProtection: highlightProtection)
+                let v10 = RingVertex(position: outerStart, uv: SIMD2(u0, outerV), color: color, dissolveThreshold: dissolveThreshold, highlightProtection: highlightProtection)
 
                 vertices.append(contentsOf: [v00, v01, v11, v00, v11, v10])
             }

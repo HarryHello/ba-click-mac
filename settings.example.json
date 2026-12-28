@@ -1,4 +1,7 @@
 {
+  "themeColor": "#00A0FF",
+  "automaticPointerColors": true,
+  "tintedRings": false,
   "diskScale": 0.8,
   "ringScale": 0.8,
   "shardScale": 0.8,

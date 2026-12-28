@@ -196,6 +196,9 @@ The app reads `settings.json` from the **current working directory**, the **exec
 
 | Key | Default | Meaning / 含义 |
 |---|---|---|
+| `themeColor` | `"#00A0FF"` | sRGB theme for all effects, in #RRGGBB / 整套特效的 sRGB 主题色，格式为 #RRGGBB |
+| `automaticPointerColors` | `true` | Assign additional pointers colors in order of first use / 按首次出现的顺序为其他光标自动配色 |
+| `tintedRings` | `false` | Preserve more theme color in bright rings / 增强光环色彩，关闭时保留原版白亮高光 |
 | `diskScale` | `0.8` | Center disk size multiplier / 中心圆盘尺寸倍率 |
 | `ringScale` | `0.8` | Arc (弧光) radius multiplier / 弧光半径倍率 |
 | `shardScale` | `0.8` | Shard size/speed multiplier / 碎片大小与速度倍率 |
@@ -269,6 +272,10 @@ Every runtime setting touches the same places — keep them in sync:
   
   **事件**——`NSEvent.addGlobalMonitorForEvents` 全局监听点击/移动。应用**绝不能**变成前台，否则全局监听会收不到事件（我们只用 `orderFrontRegardless()`，绝不 `activate`）。
 
+- **Theme color** — Choose a preset or open the macOS color picker with the color well. The first preset restores classic blue. The renderer adjusts the disk, ring and shard keyframes relative to the chosen theme in OKLCH, preserving white flashes. The dots preview the first four extra pointers. Assignments last until quit, including across displays. Turning off automatic colors keeps separate paths.
+
+  **主题色**——点击预设色，或点击最右侧色块打开 macOS 取色器。第一枚色块可恢复原版蓝色。圆盘、光环和碎片根据主题色在 OKLCH 色彩空间中调整关键帧，保留初始白色闪光。系统光标使用主题色，其他来源按首次触发特效的顺序分配颜色，右侧圆点预览前四种。跨屏和停顿后仍保留分配顺序，退出后重新分配。关闭自动配色仍会分别绘制各条轨迹。
+
 - **Multiple pointers** — Each Quartz source PID and state ID pair has its own trail and shard spacing. To check an automation tool, quit any running copy, run `BA_DEBUG_POINTERS=1 ./run.sh`, then alternate manual and automated movement. Compare the `pid` and `state` fields for motion events. Matching pairs share a trail. A cursor drawn without mouse events cannot be tracked.
 
   **多光标**——每组 Quartz 来源 PID 和状态 ID 都有独立的尾迹和碎片间距。要验证 Skydive 等自动化工具，先退出正在运行的 BA Click，执行 `BA_DEBUG_POINTERS=1 ./run.sh`，再交替用手和工具移动光标。对比移动事件的 `pid` 和 `state`，任一字段不同就会分开绘制。两项都相同时仍会共用尾迹。纯视觉光标若没有对应的鼠标事件，就无法追踪。
@@ -325,6 +332,8 @@ Sources/BaClickMac/
   ParticleSystem.swift       Click particles + trail simulation
   Renderer.swift             Metal pipelines, geometry building, bloom pyramid
   Shaders.swift              Metal Shader Language source (runtime compiled)
+  EffectPalette.swift        Theme keyframes, pointer color order and palette cache
+  ThemeControls.swift        Native color picker, presets and pointer color previews
   FXSettings.swift           settings.json loading / defaults (lenient decode)
   PowerMonitor.swift         AC/battery detection + power-state notifications
   SingleInstance.swift       flock-based single-instance guard

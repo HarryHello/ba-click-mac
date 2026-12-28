@@ -56,6 +56,15 @@ enum L10n {
             "Pause all effects while on battery power to keep the drain near zero"
         ),
 
+        "themeColor": ("主题色", "Theme Color"),
+        "classicBlue": ("恢复默认蓝色", "Restore Classic Blue"),
+        "automaticPointerColors": ("为其他光标自动配色", "Auto-color Other Pointers"),
+        "automaticPointerColorsHelp": (
+            "按出现顺序为其他光标分配颜色。右侧预览前四种颜色。",
+            "Assign colors in order of first use. The dots preview the first four colors."
+        ),
+        "tintedRings": ("增强光环色彩", "Stronger Ring Color"),
+
         // Sliders
         "trailThickness": ("尾迹粗细", "Trail Thickness"),
         "trailGlow": ("尾迹辉光亮度", "Trail Glow Brightness"),
@@ -136,10 +145,15 @@ enum L10n {
         "resetToDefaults": "デフォルトに戻す",
         "resetConfirm": "すべてのエフェクト設定をデフォルトに戻しますか?",
         "cancel": "キャンセル",
+        "themeColor": "テーマカラー",
+        "classicBlue": "標準の青に戻す",
+        "automaticPointerColors": "他のポインタに自動で色を割り当てる",
+        "automaticPointerColorsHelp": "他のポインタに出現順に色を割り当てます。右側の丸は最初の4色です。",
+        "tintedRings": "リングの色を強調",
         "trailThickness": "トレイルの太さ",
         "trailGlow": "トレイルの光の強さ",
-        "clickSize": "クリックエフェクトのサイズ",
-        "clickBrightness": "クリックエフェクトの明るさ",
+        "clickSize": "クリック時のサイズ",
+        "clickBrightness": "クリック時の明るさ",
         "clickDiskOpacity": "中心円の不透明度",
         "triangleOpacity": "三角粒子の不透明度",
         "refreshRate": "リフレッシュレート",

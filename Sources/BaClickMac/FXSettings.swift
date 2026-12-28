@@ -9,6 +9,9 @@ import Foundation
 struct FXSettings: Codable {
     // Tuned "best" defaults, kept as single-source constants shared by both
     // the default init and the lenient JSON decoder.
+    static let defaultThemeColor = ThemeColor.classic
+    static let defaultAutomaticPointerColors = true
+    static let defaultTintedRings = false
     static let defaultDiskScale: Float = 0.8
     static let defaultRingScale: Float = 0.8
     static let defaultShardScale: Float = 0.8
@@ -38,6 +41,9 @@ struct FXSettings: Codable {
     static let defaultTriangleOpacity: Float = 1.0
     static let defaultRefreshRate: Int = 60
 
+    var themeColor: ThemeColor
+    var automaticPointerColors: Bool
+    var tintedRings: Bool
     var diskScale: Float
     var ringScale: Float
     var shardScale: Float
@@ -74,6 +80,9 @@ struct FXSettings: Codable {
     var refreshRate: Int
 
     init() {
+        themeColor = Self.defaultThemeColor
+        automaticPointerColors = Self.defaultAutomaticPointerColors
+        tintedRings = Self.defaultTintedRings
         diskScale = Self.defaultDiskScale
         ringScale = Self.defaultRingScale
         shardScale = Self.defaultShardScale
@@ -109,6 +118,9 @@ struct FXSettings: Codable {
     /// falling back to defaults — so a partial edit would be lost.)
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        themeColor = (try? c.decode(ThemeColor.self, forKey: .themeColor)) ?? Self.defaultThemeColor
+        automaticPointerColors = try c.decodeIfPresent(Bool.self, forKey: .automaticPointerColors) ?? Self.defaultAutomaticPointerColors
+        tintedRings = try c.decodeIfPresent(Bool.self, forKey: .tintedRings) ?? Self.defaultTintedRings
         diskScale = try c.decodeIfPresent(Float.self, forKey: .diskScale) ?? Self.defaultDiskScale
         ringScale = try c.decodeIfPresent(Float.self, forKey: .ringScale) ?? Self.defaultRingScale
         shardScale = try c.decodeIfPresent(Float.self, forKey: .shardScale) ?? Self.defaultShardScale
@@ -141,6 +153,7 @@ struct FXSettings: Codable {
     /// Coding keys double as the single source for the "known keys" set used by
     /// unknown-key warnings, so adding a field can't leave the list stale.
     private enum CodingKeys: String, CodingKey, CaseIterable {
+        case themeColor, automaticPointerColors, tintedRings
         case diskScale, ringScale, shardScale, trailScale, showInFullscreen
         case clickBloomStrength, trailBloomStrength
         case bloomStrength, bloomLevels, bloomDiffusion, bloomThreshold

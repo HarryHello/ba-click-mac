@@ -29,7 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var window: NSWindow?
     private var overlayView: TransparentMTKView?
     private var mouseMonitor: MouseMonitor?
-    private var pendingMoves: [PointerSource: NSPoint] = [:]
+    private var pointerColors = PointerColors()
+    private var pendingMoves: [PointerSource: (point: NSPoint, slot: Int)] = [:]
     private var renderer: Renderer?
     private var statusLabel: NSTextField?
     private var statusTimer: Timer?
@@ -243,12 +244,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         monitor.start { [weak self] input in
             guard let self, self.effectsAllowed,
                   let effect = input.effect(for: self.store.model) else { return }
+            // Assign before coalescing. Dictionary iteration has no arrival order.
+            let slot = self.pointerColors.slot(for: input.source)
             switch effect {
             case .click:
-                self.addClick(at: input.point)
+                self.addClick(at: input.point, slot: slot)
             case .trail:
                 // Coalesce high-rate motion per source, never across cursors.
-                self.pendingMoves[input.source] = input.point
+                self.pendingMoves[input.source] = (input.point, slot)
             }
             self.startRenderTimer()
         }
@@ -339,10 +342,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Feed a click (global point) to the overlay that owns that display.
-    private func addClick(at globalPoint: NSPoint) {
+    private func addClick(at globalPoint: NSPoint, slot: Int = 0) {
         store.registerClick()
         guard let routed = overlay(containing: globalPoint) else { return }
-        routed.overlay.renderer.particleSystem.addClick(at: routed.localPoint)
+        routed.overlay.renderer.particleSystem.addClick(at: routed.localPoint, slot: slot)
     }
 
     /// Route a global point to the overlay whose display contains it (the
@@ -554,9 +557,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let drawNow = drawPacer.shouldDraw(at: now, budget: currentRenderInterval)
-        for (source, point) in pendingMoves {
-            if let routed = overlay(containing: point) {
-                routed.overlay.renderer.particleSystem.addTrailPoint(at: routed.localPoint, source: source, now: now)
+        for (source, move) in pendingMoves {
+            if let routed = overlay(containing: move.point) {
+                routed.overlay.renderer.particleSystem.addTrailPoint(
+                    at: routed.localPoint, source: source, slot: move.slot, now: now
+                )
             }
         }
         pendingMoves.removeAll(keepingCapacity: true)

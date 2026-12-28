@@ -1,4 +1,5 @@
 import AppKit
+import Metal
 import Foundation
 import simd
 import Darwin
@@ -98,12 +99,17 @@ func testParticleSystem() {
 
 func testSettingsResetToDefaults() {
     let store = SettingsStore()
+    store.model.themeColor = ThemeColor(0xFF0000)
+    store.model.automaticPointerColors = false
+    store.model.tintedRings = true
     store.model.trailScale = 4.0
     store.model.refreshRate = 240
     store.model.enabled = false
     store.model.powerConnectedOnly = true
     store.model.clickCount = 42
     store.resetToDefaults()
+    expect(store.model.themeColor == .classic && store.model.automaticPointerColors && !store.model.tintedRings,
+           "restore default colors and highlight style")
     expect(store.model.trailScale == 2.2, "reset: trailScale back to default")
     expect(store.model.refreshRate == 60, "reset: refreshRate back to default")
     expect(store.model.enabled == true, "reset: enabled back to default")
@@ -178,6 +184,104 @@ func testMouseInput() {
     expect(drag.effect(for: settings) == .trail, "drag works independently of right click toggle")
     expect(click.effect(for: settings) == .click, "left click still draws in drag-only mode")
     expect(right.effect(for: settings) == nil && middle.effect(for: settings) == nil, "button toggles respected")
+}
+
+// MARK: - Theme colors and pointer assignment
+
+func testEffectPalettes() {
+    let classic = EffectPalette(.classic)
+    expect(classic.disk == BAEffect.disk.colorKeys && classic.rings == BAEffect.rings.colorKeys,
+           "original disk and ring colors unchanged")
+    expect(classic.shards == BAEffect.shards.colorKeys, "original shard colors unchanged")
+    expect(classic.trail == BAEval.color(BAEffect.trail.gradient, 0.98), "original trail sampling unchanged")
+    expect(classic.highlightProtection == 0, "original white highlights")
+
+    for theme in ThemeColor.presets + [ThemeColor(0x000000), ThemeColor(0x888888), ThemeColor(0xFFFFFF)] {
+        expect(ThemeColor(theme.color) == theme, "native picker sRGB round trip: \(theme.hex)")
+        let palette = EffectPalette(theme)
+        for (keys, original) in [(palette.disk, classic.disk), (palette.rings, classic.rings),
+                                 (palette.shards, classic.shards)] {
+            expect(keys.first == original.first, "initial flash stays white")
+            expect(keys.map { $0[0] } == original.map { $0[0] }, "animation timings unchanged")
+            expect(keys.allSatisfy { $0.dropFirst().allSatisfy { $0.isFinite && (0...255).contains($0) } },
+                   "all keyframes stay in gamut")
+        }
+        let swatches = (0..<12).map { theme.alternate($0).hex }
+        expect(Set(swatches).count == 12 && swatches.first == theme.hex, "distinct hue sequence: \(theme.hex)")
+    }
+
+    if let gpu = MTLCreateSystemDefaultDevice() {
+        do {
+            let library = try gpu.makeLibrary(source: ShaderSource.source, options: nil)
+            for name in ["disk_fragment", "ring_fragment", "triangle_fragment", "trail_fragment", "bloom_add_fragment"] {
+                expect(library.makeFunction(name: name) != nil, "compiled theme shader: \(name)")
+            }
+        } catch {
+            expect(false, "Metal shader compilation failed: \(error)")
+        }
+    }
+
+    let red = EffectPalette(ThemeColor(0xFF0000))
+    expect(red.trail == SIMD3(255, 0, 0) && red.rings.last![1] > red.rings.last![3], "red controls trail and rings")
+    let grey = EffectPalette(ThemeColor(0x888888))
+    expect(grey.shards.allSatisfy { abs($0[1] - $0[3]) < 0.01 }, "neutral theme produces neutral particles")
+
+    var settings = FXSettings()
+    var cache = PaletteCache()
+    cache.apply(settings)
+    let alternate = cache.palette(for: 1)
+    expect(alternate.trail == settings.themeColor.alternate(1).rgb, "preview matches renderer")
+    for slot in 2...130 { _ = cache.palette(for: slot) }
+    expect(cache.palette(for: 1).trail == alternate.trail, "cache eviction keeps assigned colors")
+    settings.automaticPointerColors = false
+    cache.apply(settings)
+    expect(cache.palette(for: 1).trail == classic.trail, "disable automatic colors without merging paths")
+    settings.themeColor = ThemeColor(0xFF0000)
+    cache.apply(settings)
+    expect(cache.palette(for: 1).disk == red.disk, "live theme change updates all slots")
+    settings.automaticPointerColors = true
+    cache.apply(settings)
+    expect(cache.palette(for: 1).trail == settings.themeColor.alternate(1).rgb, "cached alternates also follow changes")
+}
+
+func testPointerColors() {
+    let a = PointerSource(pid: 77, state: 0)
+    let b = PointerSource(pid: 53, state: 0)
+    let physical = PointerSource(pid: 0, state: 1)
+    var colors = PointerColors()
+    expect(colors.slot(for: a) == 1 && colors.slot(for: physical) == 0, "automation arriving first leaves primary reserved")
+    expect(colors.slot(for: b) == 2 && colors.slot(for: a) == 1, "assignment follows arrival order, not PID")
+    expect(colors.slot(for: .unknown) == 0, "missing Quartz event falls back to primary")
+    expect(colors.slot(for: PointerSource(pid: 0, state: 0)) == 3, "real zero pair distinct from unavailable source")
+
+    let ps = ParticleSystem()
+    ps.addClick(at: SIMD2(50, 50), slot: colors.slot(for: b))
+    ps.addClick(at: SIMD2(100, 50), slot: colors.slot(for: physical))
+    ps.update(now: 1)
+    expect(ps.bursts.map(\.slot) == [2, 0], "pending clicks preserve palette through disk and ring creation")
+    expect(ps.shards.prefix(BAEffect.shards.clickCount).allSatisfy { $0.slot == 2 } &&
+           ps.shards.suffix(BAEffect.shards.clickCount).allSatisfy { $0.slot == 0 }, "click shards follow their parent")
+    ps.clear()
+    for display in [ps, ParticleSystem()] {
+        display.addTrailPoint(at: .zero, source: a, slot: colors.slot(for: a), now: 2)
+        display.addTrailPoint(at: SIMD2(150, 0), source: a, slot: colors.slot(for: a), now: 2.05)
+        expect(display.trails[a]?.slot == 1 && display.shards.first?.slot == 1, "consistent trail and shard hue across displays")
+        display.update(now: 3)
+    }
+    expect(colors.slot(for: a) == 1, "trail expiry does not change assignment")
+}
+
+func testThemeSettings() {
+    let decoder = JSONDecoder()
+    let old = try! decoder.decode(FXSettings.self, from: Data("{}".utf8))
+    expect(old.themeColor == .classic && old.automaticPointerColors && !old.tintedRings, "beta1 settings migrate")
+    let data = Data(##"{"themeColor":"#fe3190","automaticPointerColors":false,"tintedRings":true}"##.utf8)
+    let settings = try! decoder.decode(FXSettings.self, from: data)
+    let roundTrip = try! decoder.decode(FXSettings.self, from: JSONEncoder().encode(settings))
+    expect(roundTrip.themeColor.hex == "#FE3190" && !roundTrip.automaticPointerColors && roundTrip.tintedRings,
+           "theme settings round-trip")
+    let bad = try! decoder.decode(FXSettings.self, from: Data(#"{"themeColor":"bad","enabled":false}"#.utf8))
+    expect(bad.themeColor == .classic && !bad.enabled, "invalid color does not reset other preferences")
 }
 
 // MARK: - SettingsStore
@@ -607,6 +711,9 @@ testParticleSystem()
 testTrailAnchorStale()
 testIndependentTrails()
 testMouseInput()
+testEffectPalettes()
+testPointerColors()
+testThemeSettings()
 testFXSettings()
 testL10n()
 testL10nJapanese()

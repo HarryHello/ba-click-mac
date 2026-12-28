@@ -8,7 +8,7 @@ struct SettingsPanelView: View {
     @State private var confirmReset = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(L10n.t("language"))
                 Spacer()
@@ -46,6 +46,10 @@ struct SettingsPanelView: View {
             Toggle(L10n.t("middleClickEffect"), isOn: store.binding(\.middleClickEnabled))
                 .toggleStyle(.switch)
                 .controlSize(.small)
+
+            Divider()
+
+            ThemeControls(store: store)
 
             Divider()
 
@@ -202,12 +206,20 @@ final class SettingsPanelController: NSObject {
         self.updates = updateManager
         super.init()
 
-        let hosting = NSHostingView(rootView: SettingsPanelView(store: store, updates: updateManager))
-        let contentFitting = hosting.fittingSize
+        let content = SettingsPanelView(store: store, updates: updateManager)
+        let fullPanel = NSHostingView(rootView: content)
+        let contentFitting = fullPanel.fittingSize
+        let maxHeight = (NSScreen.main?.visibleFrame.height ?? 900) - 12
         let size = NSSize(
             width: max(Self.minPanelWidth, contentFitting.width),
-            height: contentFitting.height + 10
+            height: min(contentFitting.height + 10, maxHeight)
         )
+        let hosting: NSView
+        if contentFitting.height > maxHeight {
+            hosting = NSHostingView(rootView: ScrollView { content }.frame(width: size.width, height: size.height))
+        } else {
+            hosting = fullPanel
+        }
         let contentRect = NSRect(x: 0, y: 0, width: size.width, height: size.height)
 
         let panel = NSPanel(

@@ -11,14 +11,14 @@ enum ShaderSource {
         float4 a; // position.xy
         float4 b; // uv.xy
         float4 c; // color.rgb + particleAlpha
-        float4 d; // coverageFactor
+        float4 d; // highlightProtection
     };
 
     struct RingVertex {
         float4 a; // position.xy
         float4 b; // uv.xy
         float4 c; // color.rgb + dissolveThreshold
-        float4 d; // coverageOpacity
+        float4 d; // highlightProtection
     };
 
     struct TexturedVertexOut {
@@ -26,7 +26,7 @@ enum ShaderSource {
         float2 uv;
         float3 color;
         float particleAlpha;
-        float coverageFactor;
+        float highlightProtection;
     };
 
     struct RingVertexOut {
@@ -34,7 +34,7 @@ enum ShaderSource {
         float2 uv;
         float3 color;
         float dissolveThreshold;
-        float coverageOpacity;
+        float highlightProtection;
     };
 
     float linearToSrgb(float value) {
@@ -43,6 +43,15 @@ enum ShaderSource {
             return c * 12.92;
         }
         return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+    }
+
+    // Legacy blue clips channels independently. For custom colors, compress
+    // bright RGB together so e.g. a violet trail doesn't turn white. The HDR
+    // bloom pass still sees the full, uncompressed energy.
+    float3 visibleColor(float3 emission, float protection) {
+        float peak = max(max(emission.r, emission.g), max(emission.b, 1.0));
+        float3 rgb = mix(saturate(emission), emission / peak, protection);
+        return float3(linearToSrgb(rgb.r), linearToSrgb(rgb.g), linearToSrgb(rgb.b));
     }
 
     vertex TexturedVertexOut textured_vertex(
@@ -57,7 +66,7 @@ enum ShaderSource {
         out.uv = v.b.xy;
         out.color = v.c.rgb;
         out.particleAlpha = v.c.w;
-        out.coverageFactor = v.d.x;
+        out.highlightProtection = v.d.x;
         return out;
     }
 
@@ -73,7 +82,7 @@ enum ShaderSource {
         out.uv = v.b.xy;
         out.color = v.c.rgb;
         out.dissolveThreshold = v.c.w;
-        out.coverageOpacity = v.d.x;
+        out.highlightProtection = v.d.x;
         return out;
     }
 
@@ -88,7 +97,7 @@ enum ShaderSource {
         float textureAlpha = s.r;
         float3 emission = s.rgb * max(in.color, float3(0.0)) * textureAlpha * max(emissionScale, 0.0);
         float alpha = textureAlpha * clamp(in.particleAlpha, 0.0, 1.0);
-        float3 srgb = float3(linearToSrgb(emission.r), linearToSrgb(emission.g), linearToSrgb(emission.b));
+        float3 srgb = visibleColor(emission, in.highlightProtection);
         return float4(srgb * alpha, alpha);
     }
 
@@ -105,8 +114,8 @@ enum ShaderSource {
         }
         textureAlpha = clamp(textureAlpha, 0.0, 1.0);
         float3 emission = max(in.color, float3(0.0)) * max(emissionScale, 0.0) * textureAlpha;
-        float alpha = textureAlpha * clamp(in.coverageOpacity, 0.0, 1.0);
-        float3 srgb = float3(linearToSrgb(emission.r), linearToSrgb(emission.g), linearToSrgb(emission.b));
+        float alpha = textureAlpha;
+        float3 srgb = visibleColor(emission, in.highlightProtection);
         return float4(srgb * alpha, alpha);
     }
 
@@ -137,7 +146,7 @@ enum ShaderSource {
         }
         textureAlpha = clamp(textureAlpha, 0.0, 1.0);
         float3 emission = max(in.color, float3(0.0)) * max(emissionScale, 0.0) * textureAlpha;
-        float alpha = textureAlpha * clamp(in.coverageOpacity, 0.0, 1.0);
+        float alpha = textureAlpha;
         return float4(emission, alpha);
     }
 
@@ -149,9 +158,9 @@ enum ShaderSource {
     ) {
         float4 s = tex.sample(samp, in.uv);
         float particleAlpha = clamp(in.particleAlpha, 0.0, 1.0);
-        float coverage = s.a * particleAlpha * clamp(in.coverageFactor, 0.0, 1.0);
+        float coverage = s.a * particleAlpha;
         float3 emission = s.rgb * max(in.color, float3(0.0)) * coverage;
-        float3 srgb = float3(linearToSrgb(emission.r), linearToSrgb(emission.g), linearToSrgb(emission.b));
+        float3 srgb = visibleColor(emission, in.highlightProtection);
         return float4(srgb * coverage, coverage);
     }
 
@@ -166,14 +175,13 @@ enum ShaderSource {
     ) {
         float4 s = tex.sample(samp, in.uv);
         float particleAlpha = clamp(in.particleAlpha, 0.0, 1.0);
-        float coverageFactor = clamp(in.coverageFactor, 0.0, 1.0);
         // Trail_03 keeps its shape in RGB (teardrop) with a constant alpha;
         // coverage must follow the texture brightness so the fading tail
         // becomes transparent instead of an opaque black block.
         float textureShape = max(max(s.r, s.g), s.b);
-        float coverage = s.a * textureShape * particleAlpha * coverageFactor;
+        float coverage = s.a * textureShape * particleAlpha;
         float3 emission = s.rgb * max(in.color, float3(0.0)) * particleAlpha;
-        float3 srgb = float3(linearToSrgb(emission.r), linearToSrgb(emission.g), linearToSrgb(emission.b));
+        float3 srgb = visibleColor(emission, in.highlightProtection);
         return float4(srgb * coverage, coverage);
     }
 
@@ -188,9 +196,8 @@ enum ShaderSource {
     ) {
         float4 s = tex.sample(samp, in.uv);
         float particleAlpha = clamp(in.particleAlpha, 0.0, 1.0);
-        float coverageFactor = clamp(in.coverageFactor, 0.0, 1.0);
         float textureShape = max(max(s.r, s.g), s.b);
-        float coverage = s.a * textureShape * particleAlpha * coverageFactor;
+        float coverage = s.a * textureShape * particleAlpha;
         float3 emission = s.rgb * max(in.color, float3(0.0)) * particleAlpha * max(emissionScale, 0.0);
         return float4(emission, coverage);
     }
@@ -304,10 +311,12 @@ enum ShaderSource {
         // so the overall glow is visible, stays smooth toward a bright but
         // narrow core (no flat filled blob), ~1/r^2-like.
         float a = clamp(lum / (lum + max(falloff, 0.05)), 0.0, 1.0);
-        // Lighten the deep-blue halo toward the game's bright cyan glow.
+        // Derive the pastel tint locally from each halo. For the classic
+        // blue trail (0, .35, 1) this gives the original (.6, .9, 1).
         float3 n = e / lum;
-        float3 lightCyan = float3(0.6, 0.9, 1.0);
-        n = mix(n, lightCyan, 0.45);
+        float3 inverse = 1.0 - n;
+        float3 tint = 1.0 - 0.4 * inverse * inverse * inverse;
+        n = mix(n, tint, 0.45);
         // Premultiplied light color: visible contribution is n * a.
         return float4(n * a, a);
     }
