@@ -191,6 +191,17 @@ func testParticleGeometry() {
     expect(disks.count == 6 && disks.first?.a == disk?.a, "palette update preserves geometry")
     expect(disks.first?.c != disk?.c, "alternate disk uses updated color")
     expect(trails.first?.c == trail?.c, "primary trail keeps its own color")
+
+    // Bypass the input distance filter to exercise degenerate cap geometry.
+    let start = TrailPoint(position: SIMD2(10, 50), time: 10.04)
+    let end = TrailPoint(position: SIMD2(65, 50), time: 10.05)
+    for points in [[start, start, end], [start, end, end]] {
+        ps.trails[.system]?.points = points
+        build()
+        expect(trails.count == 9, "keep one valid segment and its nondegenerate cap")
+        expect(trails.allSatisfy { $0.a.x.isFinite && $0.a.y.isFinite }, "trail cap positions stay finite")
+    }
+
     ps.clear()
     build()
     expect(disks.isEmpty && rings.isEmpty && triangles.isEmpty && trails.isEmpty,

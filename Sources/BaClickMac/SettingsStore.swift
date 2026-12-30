@@ -29,8 +29,8 @@ final class SettingsStore: ObservableObject {
         changed()
     }
 
-    /// Whether the app starts at login. This is system state (a LaunchAgent
-    /// plist), NOT persisted in settings.json; the toggle writes it through.
+    /// LoginItem manages this system setting through SMAppService for bundled
+    /// apps, with a LaunchAgent fallback. It stays out of settings.json.
     @Published var launchAtLogin: Bool {
         didSet {
             guard launchAtLogin != oldValue, !isSettingLaunchAtLogin else { return }

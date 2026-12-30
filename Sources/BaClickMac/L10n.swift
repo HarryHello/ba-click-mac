@@ -15,13 +15,6 @@ enum L10n {
     /// Active override; .system until the app applies the settings value.
     static var language: Language = .system
 
-    /// Detect system language (Chinese variants => zh, Japanese => ja,
-    /// otherwise en).
-    static let isChinese: Bool = {
-        let code = Locale.current.language.languageCode?.identifier ?? "en"
-        return code.hasPrefix("zh")
-    }()
-
     /// The language actually used for rendering strings.
     static func resolved() -> Language {
         switch language {

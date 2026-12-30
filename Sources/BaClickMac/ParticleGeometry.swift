@@ -237,7 +237,10 @@ final class ParticleGeometry {
         let index = atEnd ? points.count - 1 : 0
         let point = points[index]
         let neighbor = atEnd ? points[index - 1] : points[index + 1]
-        let direction = simd_normalize(point.position - neighbor.position)
+        let delta = point.position - neighbor.position
+        let length = simd_length(delta)
+        guard length > 0.0001 else { return }
+        let direction = delta / length
         let normal = SIMD2(-direction.y, direction.x)
 
         let age = max(0, min(1, (now - point.time) / lifetime))

@@ -4,6 +4,12 @@ All notable changes to **BA Click** — the native macOS (Swift + Metal) version
 
 ---
 
+## [1.1.0-beta9] — 测试版
+
+### 修复
+- 尾迹端点与相邻点重合时跳过该端的绘制，避免生成无效顶点。
+- 使用 BA_CLICK_VERSION 指定构建版本时，应用包内的 Version.txt 与 Info.plist 保持一致。
+
 ## [1.1.0-beta8] — 测试版
 
 ### 重构

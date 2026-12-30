@@ -26,6 +26,13 @@ FRAMEWORKS="-framework AppKit -framework Metal -framework MetalKit -framework Co
 
 MODE="${1:-}"
 
+copy_resources() {
+  local destination="$1"
+  mkdir -p "$destination"
+  cp Resources/* "$destination/"
+  printf '%s\n' "$VERSION" > "$destination/Version.txt"
+}
+
 # Write a versioned Info.plist into an app bundle root ($1).
 write_info_plist() {
   cat > "$1/Contents/Info.plist" <<EOF
@@ -72,9 +79,7 @@ compile_optimized() {
 
 case "$MODE" in
   "")
-    mkdir -p .build/Resources
-    cp Resources/* .build/Resources/
-    printf '%s\n' "$VERSION" > .build/Resources/Version.txt
+    copy_resources .build/Resources
     swiftc \
       -module-cache-path .build/module-cache \
       -o .build/ba-click-mac \
@@ -87,8 +92,8 @@ case "$MODE" in
   --app)
     APP=build/BaClickMac.app
     rm -rf "$APP"
-    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-    cp Resources/* "$APP/Contents/Resources/"
+    mkdir -p "$APP/Contents/MacOS"
+    copy_resources "$APP/Contents/Resources"
     compile_optimized "$(uname -m)" "$APP/Contents/MacOS/BaClickMac"
     write_info_plist "$APP"
     codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
@@ -137,8 +142,8 @@ case "$MODE" in
     for SPEC in "arm64 arm64" "x64 x86_64"; do
       read -r ARCH TRIPLE <<< "$SPEC"
       APP="$RELEASE/$ARCH/BA Click.app"
-      mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-      cp Resources/* "$APP/Contents/Resources/"
+      mkdir -p "$APP/Contents/MacOS"
+      copy_resources "$APP/Contents/Resources"
       echo "⚙️  Building $ARCH ($TRIPLE-apple-macos$DEPLOY_TARGET)..."
       compile_optimized "$TRIPLE" "$APP/Contents/MacOS/BaClickMac"
       write_info_plist "$APP"
